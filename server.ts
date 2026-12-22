@@ -47,6 +47,8 @@ import {
   parseRegistrationPrefill,
 } from './server/excel.ts';
 import { extractDocumentFields, generateReviewBrief } from './server/gemini.ts';
+import { sendEmail } from './server/mailer.ts';
+import { extractDocumentOffline } from './server/pdfFallback.ts';
 import type {
   InternalRole,
   InternalUser,
@@ -220,7 +222,7 @@ function findActiveInvitationByEmail(email: string): Invitation | null {
   );
 }
 
-function createVendorInviteRecord(
+async function createVendorInviteRecord(
   req: Request,
   company: string,
   contact: string,
@@ -245,11 +247,20 @@ function createVendorInviteRecord(
     requestNote: null,
     requestType: null,
   };
+  const link = `${baseUrlFromReq(req)}/?invite=${encodeURIComponent(rawToken)}`;
+  const emailBody = `Hello ${invite.contactName},\n\nYou have been invited to complete vendor registration for ${invite.companyName}.\n\nOpen your secure VendorFlow link:\n${link}\n\nThis link expires in 7 days.\n\nRegards,\nProcurement Team`;
+  const mail = await sendEmail(invite.contactEmail, 'Vendor registration invitation', emailBody);
+
   state.invitations.unshift(invite);
-  addAudit(state, id, actor, 'Vendor invited', `Invitation created for ${invite.companyName} (${invite.contactEmail}).`);
+  addAudit(
+    state,
+    id,
+    actor,
+    'Vendor invited',
+    `Invitation created for ${invite.companyName} (${invite.contactEmail}); emailSent=${mail.sent}.`,
+  );
   saveDb(state);
 
-  const link = `${baseUrlFromReq(req)}/?invite=${encodeURIComponent(rawToken)}`;
   return {
     id,
     companyName: invite.companyName,
@@ -258,7 +269,9 @@ function createVendorInviteRecord(
     expiresAt: expiresIso,
     status: invite.status,
     link,
-    emailBody: `Hello ${invite.contactName},\n\nYou have been invited to complete vendor registration for ${invite.companyName}.\n\nOpen your secure VendorFlow link:\n${link}\n\nThis link expires in 7 days.\n\nRegards,\nProcurement Team`,
+    emailBody,
+    emailSent: mail.sent,
+    emailNote: mail.note,
   };
 }
 
@@ -673,17 +686,33 @@ async function startServer() {
           return;
         }
         try {
-          const extracted = await extractDocumentFields(
-            file.buffer,
-            file.mimetype,
-            file.originalname,
-          );
-          results.push({ filename: file.originalname, ...extracted });
+          if (process.env.GEMINI_API_KEY) {
+            const extracted = await extractDocumentFields(
+              file.buffer,
+              file.mimetype,
+              file.originalname,
+            );
+            results.push({ filename: file.originalname, extractedBy: 'gemini', ...extracted });
+          } else {
+            const offline = extractDocumentOffline(file.buffer, file.originalname);
+            if (!offline) {
+              res.status(502).json({
+                error: 'GEMINI_API_KEY is not configured and no readable text was found in this file (offline fallback supports text-based PDFs only).',
+              });
+              return;
+            }
+            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
+          }
         } catch (err) {
-          res.status(502).json({
-            error: err instanceof Error ? err.message : 'Document extraction failed.',
-          });
-          return;
+          const offline = extractDocumentOffline(file.buffer, file.originalname);
+          if (offline) {
+            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
+          } else {
+            res.status(502).json({
+              error: err instanceof Error ? err.message : 'Document extraction failed.',
+            });
+            return;
+          }
         }
       }
       res.json({ results });
@@ -800,7 +829,27 @@ async function startServer() {
         let confidence: Record<string, 'high' | 'medium' | 'low'> | undefined;
         let flags: string[] | undefined;
         let readNote = 'Document saved. Automatic extraction not configured.';
-        let extractedBy: 'gemini' | 'none' = 'none';
+        let extractedBy: 'gemini' | 'pdf-fallback' | 'none' = 'none';
+
+        const applyOfflineFallback = (reasonPrefix?: string) => {
+          const offline = extractDocumentOffline(file.buffer, safeName);
+          if (!offline) return false;
+          identifiers = {
+            companyName: offline.companyName,
+            taxId: offline.taxId,
+            pan: offline.pan,
+            bankName: offline.bankName,
+            accountName: offline.accountName,
+            accountNumber: offline.accountNumber,
+            ifsc: offline.ifsc,
+            address: offline.address,
+          };
+          confidence = offline.confidence;
+          flags = offline.flags;
+          readNote = reasonPrefix ? `${reasonPrefix} ${offline.summary}` : offline.summary;
+          extractedBy = 'pdf-fallback';
+          return true;
+        };
 
         if (process.env.GEMINI_API_KEY) {
           try {
@@ -820,8 +869,13 @@ async function startServer() {
             readNote = extracted.summary;
             extractedBy = 'gemini';
           } catch (err) {
-            readNote = `Uploaded safely; AI reading unavailable (${err instanceof Error ? err.message : 'error'}). Routed for review.`;
+            const msg = err instanceof Error ? err.message : 'error';
+            if (!applyOfflineFallback(`Gemini unavailable (${msg});`)) {
+              readNote = `Uploaded safely; AI reading unavailable (${msg}). Routed for review.`;
+            }
           }
+        } else {
+          applyOfflineFallback();
         }
 
         const newDoc: VendorDocument = {
@@ -898,6 +952,23 @@ async function startServer() {
         isUpdate ? 'Registration updated' : 'Submission processed',
         `${verdict.status} · ${verdict.risk} risk · Assigned to ${reviewer}.`,
       );
+      if (reviewer !== 'Automated') {
+        const approvers = state.internalUsers.filter((u) => u.role === 'Approver' && u.status === 'Active');
+        for (const approver of approvers) {
+          const mail = await sendEmail(
+            approver.email,
+            `VendorFlow review needed: ${form.companyName}`,
+            `A vendor submission needs your attention.\n\nCompany: ${form.companyName}\nReference: ${vendorId}\nStatus: ${verdict.status}\nRisk: ${verdict.risk}\nReason: ${verdict.reason}\n\nOpen VendorFlow: ${baseUrlFromReq(req)}\n`,
+          );
+          addAudit(
+            state,
+            vendorId,
+            'VendorFlow system',
+            mail.sent ? 'Approver notification sent' : 'Approver email not sent',
+            `Recipient: ${approver.email}; ${mail.note}`,
+          );
+        }
+      }
       saveDb(state);
 
       res.status(201).json({
@@ -1069,7 +1140,7 @@ async function startServer() {
     res.json({ vendor });
   });
 
-  app.post('/api/vendors/:id/request-update', requireInternal, (req: AuthedRequest, res) => {
+  app.post('/api/vendors/:id/request-update', requireInternal, async (req: AuthedRequest, res) => {
     const state = getDb();
     const vendor = state.vendors.find((v) => v.id === req.params.id);
     if (!vendor) {
@@ -1099,18 +1170,24 @@ async function startServer() {
     invite.requestType = requestType;
     invite.requestNote = message;
 
+    const link = `${baseUrlFromReq(req)}/?invite=${encodeURIComponent(rawToken)}`;
+    const mail = await sendEmail(
+      vendor.email,
+      `VendorFlow: update requested for ${vendor.companyName}`,
+      `Update requested: ${requestType}\n\n${message}\n\nOpen your secure VendorFlow update form:\n${link}\n\nThis link expires in 7 days.\n`,
+    );
+
     const actor = formatActor(req.internalUser!);
     addAudit(
       state,
       vendor.id,
       actor,
       'Vendor update requested',
-      `Invitation ${invite.id} updated (${requestType}) for ${vendor.email}.`,
+      `Invitation ${invite.id} updated (${requestType}) for ${vendor.email}; emailSent=${mail.sent}.`,
     );
     saveDb(state);
 
-    const link = `${baseUrlFromReq(req)}/?invite=${encodeURIComponent(rawToken)}`;
-    res.json({ link, expiresAt: expiresIso, requestType, email: vendor.email });
+    res.json({ link, expiresAt: expiresIso, requestType, email: vendor.email, emailSent: mail.sent, emailNote: mail.note });
   });
 
   app.post('/api/vendors/:id/comments', requireInternal, (req: AuthedRequest, res) => {
@@ -1194,7 +1271,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/invitations', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/invitations', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const company = String(req.body?.companyName || '').trim();
     const contact = String(req.body?.contactName || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -1209,11 +1286,11 @@ async function startServer() {
       });
       return;
     }
-    const created = createVendorInviteRecord(req, company, contact, email, formatActor(req.internalUser!));
+    const created = await createVendorInviteRecord(req, company, contact, email, formatActor(req.internalUser!));
     res.status(201).json({ invitation: created });
   });
 
-  app.post('/api/invitations/:id/resend', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/invitations/:id/resend', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const state = getDb();
     const invite = state.invitations.find((i) => i.id === req.params.id);
     if (!invite || invite.status === 'Submitted' || invite.status === 'Revoked') {
@@ -1223,10 +1300,15 @@ async function startServer() {
     const rawToken = generateRawToken();
     invite.tokenHash = hashToken(rawToken);
     invite.expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
-    addAudit(state, invite.id, formatActor(req.internalUser!), 'Invitation resent', `Fresh 7-day link generated for ${invite.contactEmail}.`);
-    saveDb(state);
     const link = `${baseUrlFromReq(req)}/?invite=${encodeURIComponent(rawToken)}`;
-    res.json({ link, expiresAt: invite.expiresAt, email: invite.contactEmail });
+    const mail = await sendEmail(
+      invite.contactEmail,
+      'Reminder: Vendor registration invitation',
+      `Hello ${invite.contactName || 'Vendor'},\n\nHere is a refreshed VendorFlow link for ${invite.companyName || 'your registration'}. Use it within 7 days:\n\n${link}\n`,
+    );
+    addAudit(state, invite.id, formatActor(req.internalUser!), 'Invitation resent', `Fresh 7-day link generated for ${invite.contactEmail}; emailSent=${mail.sent}.`);
+    saveDb(state);
+    res.json({ link, expiresAt: invite.expiresAt, email: invite.contactEmail, emailSent: mail.sent, emailNote: mail.note });
   });
 
   app.post('/api/invitations/:id/revoke', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
@@ -1273,7 +1355,7 @@ async function startServer() {
     },
   );
 
-  app.post('/api/invitations/bulk', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/invitations/bulk', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     const skipDuplicates = Boolean(req.body?.skipDuplicates);
     const actor = formatActor(req.internalUser!);
@@ -1285,7 +1367,7 @@ async function startServer() {
       const email = String(row?.email || '').trim().toLowerCase();
       if (!company || !contact || !isValidEmail(email)) continue;
       if (skipDuplicates && findActiveInvitationByEmail(email)) continue;
-      created.push(createVendorInviteRecord(req, company, contact, email, actor));
+      created.push(await createVendorInviteRecord(req, company, contact, email, actor));
     }
     res.status(201).json({ created });
   });
@@ -1299,7 +1381,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/users', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/users', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const state = getDb();
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -1330,15 +1412,22 @@ async function startServer() {
       createdAt: new Date().toISOString(),
       lastLogin: null,
     };
+    const activationLink = `${baseUrlFromReq(req)}/?staff_invite=${encodeURIComponent(rawToken)}`;
+    const mail = await sendEmail(
+      email,
+      'Your VendorFlow account invitation',
+      `Hello ${name},\n\nYou have been invited to VendorFlow as an ${role}. Use this link within 7 days to set your password:\n\n${activationLink}\n`,
+    );
     state.internalUsers.unshift(user);
-    addAudit(state, `USER:${id}`, formatActor(req.internalUser!), 'Internal user invited', `${email} assigned role ${role}.`);
+    addAudit(state, `USER:${id}`, formatActor(req.internalUser!), 'Internal user invited', `${email} assigned role ${role}; emailSent=${mail.sent}.`);
     saveDb(state);
 
-    const activationLink = `${baseUrlFromReq(req)}/?staff_invite=${encodeURIComponent(rawToken)}`;
     res.status(201).json({
       user: sanitizeInternalUser(user),
       activationLink,
       expiresAt: expiresIso,
+      emailSent: mail.sent,
+      emailNote: mail.note,
     });
   });
 
@@ -1375,7 +1464,7 @@ async function startServer() {
     res.json({ user: sanitizeInternalUser(target) });
   });
 
-  app.post('/api/users/:id/resend-invite', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/users/:id/resend-invite', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const state = getDb();
     const target = state.internalUsers.find((u) => u.id === req.params.id);
     if (!target || target.status !== 'Invited') {
@@ -1385,13 +1474,18 @@ async function startServer() {
     const rawToken = generateRawToken();
     target.inviteTokenHash = hashToken(rawToken);
     target.inviteExpiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
-    addAudit(state, `USER:${target.id}`, formatActor(req.internalUser!), 'Staff invite resent', `Fresh activation link for ${target.email}.`);
-    saveDb(state);
     const activationLink = `${baseUrlFromReq(req)}/?staff_invite=${encodeURIComponent(rawToken)}`;
-    res.json({ activationLink, expiresAt: target.inviteExpiresAt });
+    const mail = await sendEmail(
+      target.email,
+      'VendorFlow account activation reminder',
+      `Hello ${target.name},\n\nYour VendorFlow ${target.role} account is waiting for activation. Set your password within 7 days:\n\n${activationLink}\n`,
+    );
+    addAudit(state, `USER:${target.id}`, formatActor(req.internalUser!), 'Staff invite resent', `Fresh activation link for ${target.email}; emailSent=${mail.sent}.`);
+    saveDb(state);
+    res.json({ activationLink, expiresAt: target.inviteExpiresAt, emailSent: mail.sent, emailNote: mail.note });
   });
 
-  app.post('/api/users/:id/reset-password', requireInternal, requireAdmin, (req: AuthedRequest, res) => {
+  app.post('/api/users/:id/reset-password', requireInternal, requireAdmin, async (req: AuthedRequest, res) => {
     const state = getDb();
     const target = state.internalUsers.find((u) => u.id === req.params.id);
     if (!target || target.status !== 'Active') {
@@ -1401,10 +1495,15 @@ async function startServer() {
     const rawToken = generateRawToken();
     target.resetTokenHash = hashToken(rawToken);
     target.resetExpiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-    addAudit(state, `USER:${target.id}`, formatActor(req.internalUser!), 'Password reset issued', `24h reset link created for ${target.email}.`);
-    saveDb(state);
     const resetLink = `${baseUrlFromReq(req)}/?reset_password=${encodeURIComponent(rawToken)}`;
-    res.json({ resetLink, expiresAt: target.resetExpiresAt });
+    const mail = await sendEmail(
+      target.email,
+      'VendorFlow password reset link',
+      `Hello ${target.name},\n\nUse this secure link within 24 hours to reset your VendorFlow password:\n\n${resetLink}\n`,
+    );
+    addAudit(state, `USER:${target.id}`, formatActor(req.internalUser!), 'Password reset issued', `24h reset link created for ${target.email}; emailSent=${mail.sent}.`);
+    saveDb(state);
+    res.json({ resetLink, expiresAt: target.resetExpiresAt, emailSent: mail.sent, emailNote: mail.note });
   });
 
   app.patch('/api/settings', requireInternal, requireAdmin, (req: AuthedRequest, res) => {

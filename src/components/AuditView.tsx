@@ -1,15 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Search } from 'lucide-react';
 import { apiFetch, exportCsv, formatTimestamp } from '../lib/api';
 import type { AuditEvent } from '../types';
+
+const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
 
 export function AuditView() {
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [actions, setActions] = useState<string[]>([]);
   const [actionFilter, setActionFilter] = useState('All');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setPage(1);
+  }, [actionFilter, search, pageSize]);
 
   useEffect(() => {
     let active = true;
@@ -33,6 +41,12 @@ export function AuditView() {
       active = false;
     };
   }, [actionFilter, search]);
+
+  const pageCount = Math.max(1, Math.ceil(events.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), pageCount);
+  const start = (safePage - 1) * pageSize;
+  const end = Math.min(start + pageSize, events.length);
+  const visibleEvents = events.slice(start, end);
 
   function handleExport() {
     exportCsv(
@@ -106,14 +120,14 @@ export function AuditView() {
                     Loading audit events…
                   </td>
                 </tr>
-              ) : events.length === 0 ? (
+              ) : visibleEvents.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-10 text-center text-[#64748B]">
                     No audit events match the current filter.
                   </td>
                 </tr>
               ) : (
-                events.map((evt) => (
+                visibleEvents.map((evt) => (
                   <tr key={evt.id} className="hover:bg-[#F8FAFC]">
                     <td className="py-3 px-5 font-mono text-[12px] text-[#64748B] whitespace-nowrap tabular-nums">
                       {formatTimestamp(evt.timestamp)}
@@ -134,6 +148,51 @@ export function AuditView() {
             </tbody>
           </table>
         </div>
+
+        {!loading && events.length > 0 && (
+          <div className="border-t border-[#E2E8F0] px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F8FAFC]/60 text-[12px] text-[#64748B]">
+            <div className="flex items-center gap-2.5">
+              <label htmlFor="audit-page-size" className="whitespace-nowrap">
+                Rows per page
+              </label>
+              <select
+                id="audit-page-size"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="h-8 px-2 rounded-md border border-[#E2E8F0] bg-white text-[12px] text-[#334155] focus:border-[#4338CA] focus:outline-none cursor-pointer"
+              >
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+              <span className="tabular-nums whitespace-nowrap">
+                Showing {start + 1}–{end} of {events.length} · Page {safePage} of {pageCount}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-8 px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] disabled:opacity-45 text-[#334155] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= pageCount}
+                onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+                className="h-8 px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] disabled:opacity-45 text-[#334155] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
