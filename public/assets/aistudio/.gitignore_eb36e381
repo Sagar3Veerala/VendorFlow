@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.streamlit/secrets.toml
+vendorflow.db
+vendorflow.db-shm
+vendorflow.db-wal
+uploads/*
+!uploads/.gitkeep
