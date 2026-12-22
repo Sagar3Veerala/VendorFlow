@@ -272,6 +272,7 @@ async function startServer() {
   // --- Bootstrap & status ---
   app.get('/api/bootstrap/status', (_req, res) => {
     const state = getDb();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       hasActiveAdmin: hasActiveAdmin(state),
       strictGstinChecksum: state.settings.strictGstinChecksum,

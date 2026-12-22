@@ -128,11 +128,22 @@ export default function App() {
     setSubmittedVendor(me.submittedVendor);
   }
 
+  async function refreshBootstrapStatus() {
+    try {
+      const status = await apiFetch<{ hasActiveAdmin: boolean }>(
+        '/api/bootstrap/status',
+        { cache: 'no-store' },
+      );
+      setHasActiveAdmin(status.hasActiveAdmin);
+    } catch {
+      // ignore transient network errors
+    }
+  }
+
   useEffect(() => {
     async function init() {
       try {
-        const status = await apiFetch<{ hasActiveAdmin: boolean }>('/api/bootstrap/status');
-        setHasActiveAdmin(status.hasActiveAdmin);
+        await refreshBootstrapStatus();
 
         if (params.inviteToken) {
           try {
@@ -140,7 +151,9 @@ export default function App() {
               invitation: VendorPortalInvitation;
               draft: { updatedAt: string; data: Partial<VendorFormValues> } | null;
               submittedVendor: SubmittedVendorView | null;
-            }>(`/api/invite/lookup?token=${encodeURIComponent(params.inviteToken)}`);
+            }>(`/api/invite/lookup?token=${encodeURIComponent(params.inviteToken)}`, {
+              cache: 'no-store',
+            });
             setVendorInvitation(lookup.invitation);
             setVendorDraft(lookup.draft);
             setSubmittedVendor(lookup.submittedVendor);
@@ -150,14 +163,26 @@ export default function App() {
             );
           }
         }
-      } catch {
-        // handled by login screen fallback
       } finally {
         setBootLoading(false);
       }
     }
     init();
   }, [params.inviteToken]);
+
+  useEffect(() => {
+    function handleFocus() {
+      if (!internalUser) {
+        refreshBootstrapStatus();
+      }
+    }
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
+  }, [internalUser]);
 
   useEffect(() => {
     if (internalUser) {
@@ -179,6 +204,7 @@ export default function App() {
     setSubmittedVendor(null);
     setSelectedVendorId(null);
     setSection('overview');
+    await refreshBootstrapStatus();
   }
 
   function openPublicVendorPortal() {
@@ -194,6 +220,7 @@ export default function App() {
     setVendorDraft(null);
     setSubmittedVendor(null);
     setParams(readParams());
+    refreshBootstrapStatus();
   }
 
   if (bootLoading) {
