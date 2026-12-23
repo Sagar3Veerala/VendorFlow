@@ -153,9 +153,13 @@ export function GoogleWorkspaceSignInView({
         if (name.trim()) {
           await updateProfile(cred.user, { displayName: name.trim() });
         }
-        await sendEmailVerification(cred.user);
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // Best-effort verification email; dummy test addresses can still proceed for Vendor accounts.
+        }
         setNotice(
-          `Verification email sent to ${cleanEmail}. Open the link in your inbox, then sign in to continue.`,
+          `Account created for ${cleanEmail}. You can sign in right away (verification email sent if this is a real inbox).`,
         );
       } else {
         await signInWithEmailAndPassword(auth, cleanEmail, password);

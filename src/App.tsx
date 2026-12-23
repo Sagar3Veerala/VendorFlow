@@ -1,10 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  sendEmailVerification,
-  signOut,
-  type User as FirebaseUser,
-} from 'firebase/auth';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   ClipboardCheck,
   FileSpreadsheet,
@@ -26,11 +21,7 @@ import {
   type WorkspaceUserProfile,
 } from './lib/firestoreStore';
 import { BrandMark } from './components/BrandMark';
-import {
-  AccountInactiveView,
-  EmailVerificationRequiredView,
-  GoogleWorkspaceSignInView,
-} from './components/AuthViews';
+import { AccountInactiveView, GoogleWorkspaceSignInView } from './components/AuthViews';
 import { OverviewView } from './components/OverviewView';
 import { VendorRecordsView } from './components/VendorRecordsView';
 import { InviteVendorsView } from './components/InviteVendorsView';
@@ -129,12 +120,6 @@ export default function App() {
         setVendorDraft(null);
         setSubmittedVendor(null);
         setRawSubmittedVendor(null);
-        return;
-      }
-
-      if (!fbUser.emailVerified) {
-        setProfile(null);
-        setProfileLoading(false);
         return;
       }
 
@@ -272,39 +257,6 @@ export default function App() {
           </div>
         </div>
       </div>
-    );
-  }
-
-  // 2b. Signed in via Email/Password, awaiting email verification
-  if (firebaseUser && !firebaseUser.emailVerified) {
-    return (
-      <EmailVerificationRequiredView
-        email={firebaseUser.email || 'your email'}
-        onCheckVerified={async () => {
-          await firebaseUser.reload();
-          const refreshed = auth.currentUser;
-          if (!refreshed?.emailVerified) {
-            throw new Error('Email is not verified yet. Click the link in your inbox, then try again.');
-          }
-          setFirebaseUser(refreshed);
-          setProfileLoading(true);
-          try {
-            const synced = await syncSignedInUser(refreshed);
-            setProfile(synced);
-            setProfileError('');
-          } catch (err) {
-            setProfileError(
-              formatUserFriendlyError(err, 'Unable to initialize your workspace profile.'),
-            );
-          } finally {
-            setProfileLoading(false);
-          }
-        }}
-        onResend={async () => {
-          await sendEmailVerification(firebaseUser);
-        }}
-        onSignOut={handleSignOut}
-      />
     );
   }
 
