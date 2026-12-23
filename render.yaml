@@ -1,0 +1,30 @@
+# Render Blueprint for VendorFlow AI
+services:
+  - type: web
+    name: vendorflow-ai
+    runtime: node
+    plan: free
+    buildCommand: npm install --no-audit --no-fund && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/bootstrap/status
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: VENDORFLOW_STRICT_GSTIN_CHECKSUM
+        value: "0"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: VENDORFLOW_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: VENDORFLOW_BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: VENDORFLOW_SMTP_HOST
+        sync: false
+      - key: VENDORFLOW_SMTP_PORT
+        value: "587"
+      - key: VENDORFLOW_SMTP_FROM
+        sync: false
+      - key: VENDORFLOW_SMTP_USER
+        sync: false
+      - key: VENDORFLOW_SMTP_PASSWORD
+        sync: false
