@@ -1,6 +1,13 @@
 import { useState } from 'react';
-import { ArrowRight, Loader2, ShieldAlert } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
+import { ArrowRight, Loader2, MailCheck, ShieldAlert } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+} from 'firebase/auth';
 import { BrandMark } from './BrandMark';
 import { auth, googleProvider } from '../firebase';
 
@@ -72,9 +79,27 @@ function mapFirebaseAuthError(err: unknown): string {
     return 'Browser blocked the sign-in popup. Allow popups for this site and try again.';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not authorized for Google Sign-In yet. Open the app from your authorized link.';
+    return 'This domain is not authorized for sign-in yet. Open the app from your authorized link.';
   }
-  return err instanceof Error ? err.message : 'Unable to sign in with Google.';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not enabled yet. Enable it in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email or password.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account already exists for this email. Switch to Sign in instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Choose a stronger password (at least 8 characters).';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a few minutes and try again.';
+  }
+  return err instanceof Error ? err.message : 'Unable to sign in.';
 }
 
 export function GoogleWorkspaceSignInView({
@@ -86,14 +111,74 @@ export function GoogleWorkspaceSignInView({
   inviteId?: string;
   onSwitchMode: () => void;
 }) {
+  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   async function handleGoogleSignIn() {
     setError('');
+    setNotice('');
     setLoading(true);
     try {
       await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setError(mapFirebaseAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setError('Enter your email address and password.');
+      return;
+    }
+    if (authTab === 'signup' && password.length < 8) {
+      setError('Choose a password with at least 8 characters.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (authTab === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        if (name.trim()) {
+          await updateProfile(cred.user, { displayName: name.trim() });
+        }
+        await sendEmailVerification(cred.user);
+        setNotice(
+          `Verification email sent to ${cleanEmail}. Open the link in your inbox, then sign in to continue.`,
+        );
+      } else {
+        await signInWithEmailAndPassword(auth, cleanEmail, password);
+      }
+    } catch (err) {
+      setError(mapFirebaseAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleForgotPassword() {
+    setError('');
+    setNotice('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Enter your email address above first, then click Forgot password.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setNotice(`Password reset email sent to ${cleanEmail}.`);
     } catch (err) {
       setError(mapFirebaseAuthError(err));
     } finally {
@@ -109,9 +194,9 @@ export function GoogleWorkspaceSignInView({
     : 'Sign in to VendorFlow AI';
   const subtitle = isVendor
     ? inviteId
-      ? 'Sign in with the Google account matching your invited email address to complete or update your registration.'
-      : 'Sign in with Google to create a private registration, save drafts, upload documents, and track status.'
-    : 'Sign in with your Google work account to review vendor submissions, manage invitations, and view audit history.';
+      ? 'Use any email matching your invited address (or Google) to complete or update your registration.'
+      : 'Create an account or sign in with your email (or Google) to save drafts, upload documents, and track status.'
+    : 'Sign in with your work email and password, or continue with Google.';
 
   return (
     <AuthShell
@@ -133,20 +218,135 @@ export function GoogleWorkspaceSignInView({
       }
     >
       <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F1F5F9]">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('signin');
+              setError('');
+              setNotice('');
+            }}
+            className={`h-8 rounded-md text-[13px] font-medium transition cursor-pointer ${
+              authTab === 'signin'
+                ? 'bg-white text-[#111827] shadow-xs'
+                : 'text-[#64748B] hover:text-[#111827]'
+            }`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('signup');
+              setError('');
+              setNotice('');
+            }}
+            className={`h-8 rounded-md text-[13px] font-medium transition cursor-pointer ${
+              authTab === 'signup'
+                ? 'bg-white text-[#111827] shadow-xs'
+                : 'text-[#64748B] hover:text-[#111827]'
+            }`}
+          >
+            Create account
+          </button>
+        </div>
+
         {error && (
           <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2.5">
             {error}
           </p>
         )}
+        {notice && (
+          <p className="text-[13px] text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg px-3 py-2.5 flex items-start gap-2">
+            <MailCheck className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{notice}</span>
+          </p>
+        )}
+
+        <form onSubmit={handleEmailSubmit} className="space-y-3">
+          {authTab === 'signup' && (
+            <div>
+              <label className="block text-[12px] font-medium text-[#334155] mb-1">
+                Full name
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Jane Doe"
+                autoComplete="name"
+                className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white text-[13px] text-[#111827] focus:border-[#4338CA] focus:outline-none"
+              />
+            </div>
+          )}
+          <div>
+            <label className="block text-[12px] font-medium text-[#334155] mb-1">
+              Email address
+            </label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={isVendor ? 'you@company.com' : 'name@company.com'}
+              autoComplete="email"
+              className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white text-[13px] text-[#111827] focus:border-[#4338CA] focus:outline-none"
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[12px] font-medium text-[#334155]">
+                Password
+              </label>
+              {authTab === 'signin' && (
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="text-[12px] text-[#4338CA] hover:text-[#3730A3] font-medium cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={authTab === 'signup' ? 'At least 8 characters' : 'Enter your password'}
+              autoComplete={authTab === 'signup' ? 'new-password' : 'current-password'}
+              className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white text-[13px] text-[#111827] focus:border-[#4338CA] focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full h-10 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] disabled:opacity-60 text-white text-[14px] font-medium inline-flex items-center justify-center gap-2 transition cursor-pointer"
+          >
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{authTab === 'signup' ? 'Create account' : 'Sign in with email'}</span>
+          </button>
+        </form>
+
+        <div className="relative py-1">
+          <div className="absolute inset-0 flex items-center">
+            <div className="w-full border-t border-[#E2E8F0]" />
+          </div>
+          <div className="relative flex justify-center text-[11px] uppercase tracking-wider text-[#94A3B8]">
+            <span className="bg-white px-2">or</span>
+          </div>
+        </div>
+
         <button
           type="button"
           disabled={loading}
           onClick={handleGoogleSignIn}
-          className="w-full h-11 px-4 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] disabled:opacity-60 text-[#111827] text-[14px] font-medium inline-flex items-center justify-center gap-2.5 transition cursor-pointer whitespace-nowrap"
+          className="w-full h-10 px-4 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] disabled:opacity-60 text-[#111827] text-[14px] font-medium inline-flex items-center justify-center gap-2.5 transition cursor-pointer whitespace-nowrap"
         >
-          {loading ? <Loader2 className="w-4 h-4 animate-spin text-[#4338CA]" /> : <GoogleGlyph />}
+          <GoogleGlyph />
           <span>Continue with Google</span>
         </button>
+
         <p className="text-[12px] text-[#64748B] leading-relaxed">
           {isVendor
             ? 'Your registration details and documents are private to your account and the procurement review team.'
@@ -172,7 +372,7 @@ export function AccountInactiveView({
       <div className="space-y-4">
         <div className="flex items-start gap-2.5 text-[13px] text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3.5 py-3">
           <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
-          <span>Sign out to switch to a different Google account.</span>
+          <span>Sign out to switch to a different account.</span>
         </div>
         <button
           type="button"
