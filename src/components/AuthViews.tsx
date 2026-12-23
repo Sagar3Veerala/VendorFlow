@@ -357,6 +357,94 @@ export function GoogleWorkspaceSignInView({
   );
 }
 
+export function EmailVerificationRequiredView({
+  email,
+  onCheckVerified,
+  onResend,
+  onSignOut,
+}: {
+  email: string;
+  onCheckVerified: () => Promise<void>;
+  onResend: () => Promise<void>;
+  onSignOut: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  async function handleCheck() {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      await onCheckVerified();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Unable to check verification status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResend() {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      await onResend();
+      setMsg(`Verification email re-sent to ${email}.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Unable to resend verification email.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthShell
+      title="Verify your email address"
+      subtitle={`To protect workspace access, verify ${email} before continuing. Open the link in your inbox (or spam folder), then click below.`}
+    >
+      <div className="space-y-3">
+        {msg && (
+          <p className="text-[13px] text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg px-3 py-2.5 flex items-start gap-2">
+            <MailCheck className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{msg}</span>
+          </p>
+        )}
+        {err && (
+          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2.5">
+            {err}
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={handleCheck}
+          className="w-full h-10 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] disabled:opacity-60 text-white text-[14px] font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+        >
+          {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+          <span>I&apos;ve verified my email</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={handleResend}
+          className="w-full h-10 px-4 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] disabled:opacity-60 text-[#334155] text-[13px] font-medium cursor-pointer"
+        >
+          Resend verification email
+        </button>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full h-9 px-4 rounded-lg text-[#64748B] hover:text-[#111827] text-[13px] font-medium cursor-pointer"
+        >
+          Sign out
+        </button>
+      </div>
+    </AuthShell>
+  );
+}
+
 export function AccountInactiveView({
   email,
   onSignOut,
