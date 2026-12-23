@@ -20,6 +20,8 @@ import {
   parseRegistrationPrefill,
 } from './server/excel.ts';
 import { extractDocumentFields, generateReviewBrief } from './server/gemini.ts';
+import { isSmtpConfigured, sendEmail } from './server/mailer.ts';
+import { extractDocumentOffline } from './server/pdfFallback.ts';
 import { requireFirebaseAuth } from './server/firebaseAuth.ts';
 import type { VendorComment, VendorRecord } from './server/types.ts';
 
@@ -63,6 +65,8 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      offlinePdfFallback: true,
+      smtpConfigured: isSmtpConfigured(),
     });
   });
 
@@ -143,17 +147,33 @@ async function startServer() {
           return;
         }
         try {
-          const extracted = await extractDocumentFields(
-            file.buffer,
-            file.mimetype,
-            file.originalname,
-          );
-          results.push({ filename: file.originalname, ...extracted });
+          if (process.env.GEMINI_API_KEY) {
+            const extracted = await extractDocumentFields(
+              file.buffer,
+              file.mimetype,
+              file.originalname,
+            );
+            results.push({ filename: file.originalname, extractedBy: 'gemini', ...extracted });
+          } else {
+            const offline = extractDocumentOffline(file.buffer, file.originalname);
+            if (!offline) {
+              res.status(502).json({
+                error: 'GEMINI_API_KEY is not configured and no readable text was found (offline fallback supports text-based PDFs).',
+              });
+              return;
+            }
+            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
+          }
         } catch (err) {
-          res.status(502).json({
-            error: err instanceof Error ? err.message : 'Document extraction failed.',
-          });
-          return;
+          const offline = extractDocumentOffline(file.buffer, file.originalname);
+          if (offline) {
+            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
+          } else {
+            res.status(502).json({
+              error: err instanceof Error ? err.message : 'Document extraction failed.',
+            });
+            return;
+          }
         }
       }
       res.json({ results });
@@ -183,6 +203,19 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Unable to generate review brief.',
       });
     }
+  });
+
+  // --- Optional SMTP email delivery (guarded by Firebase Auth) ---
+  app.post('/api/email/send', requireFirebaseAuth, async (req: Request, res: Response) => {
+    const to = String(req.body?.to || '').trim();
+    const subject = String(req.body?.subject || '').trim();
+    const body = String(req.body?.body || '').trim();
+    if (!to || !subject || !body) {
+      res.status(400).json({ error: 'Recipient (to), subject, and body are required.' });
+      return;
+    }
+    const result = await sendEmail(to, subject, body);
+    res.json(result);
   });
 
   // --- Deterministic Rule Tester ---
