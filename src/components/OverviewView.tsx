@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Clock } from 'lucide-react';
-import { apiFetch, formatPendingAge, formatShortTime } from '../lib/api';
+import { formatPendingAge, formatShortTime } from '../lib/api';
+import { fetchDashboardData } from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
 import { RiskText, StatusText } from './StatusIndicators';
 import type { DashboardResponse, NavSection } from '../types';
 
@@ -127,12 +129,12 @@ export function OverviewView({
 
   useEffect(() => {
     let active = true;
-    apiFetch<DashboardResponse>('/api/dashboard')
+    fetchDashboardData()
       .then((res) => {
         if (active) setData(res);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
+        if (active) setError(formatUserFriendlyError(err, 'Unable to load dashboard.'));
       })
       .finally(() => {
         if (active) setLoading(false);

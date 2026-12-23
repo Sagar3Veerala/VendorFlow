@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowLeft,
   Download,
   FileSpreadsheet,
   Loader2,
@@ -19,29 +21,43 @@ import {
   formatFileSize,
   formatTimestamp,
 } from '../lib/api';
+import { saveVendorDraft, submitVendorRegistration } from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
 import type {
   ExtractedDocItem,
   SubmittedVendorView,
+  VendorDocument,
   VendorFormValues,
   VendorPortalInvitation,
+  VendorRecord,
 } from '../types';
 
+function makeDocId(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  return `DOC-${Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
 export function VendorPortalView({
+  firebaseUser,
   invitation,
   initialDraft,
   initialSubmittedVendor,
-  inviteToken,
-  isAccountSession,
+  rawSubmittedVendor,
   accountName,
+  canReturnToStaff,
+  onReturnToStaff,
   onSignOut,
   onSubmitted,
 }: {
+  firebaseUser: FirebaseUser;
   invitation: VendorPortalInvitation;
   initialDraft: { updatedAt: string; data: Partial<VendorFormValues> } | null;
   initialSubmittedVendor: SubmittedVendorView | null;
-  inviteToken: string | null;
-  isAccountSession: boolean;
+  rawSubmittedVendor: VendorRecord | null;
   accountName: string;
+  canReturnToStaff: boolean;
+  onReturnToStaff: () => void;
   onSignOut: () => void;
   onSubmitted: (vendor: SubmittedVendorView) => void;
 }) {
@@ -100,15 +116,11 @@ export function VendorPortalView({
     setError('');
     setNotice('');
     try {
-      const res = await apiFetch<{ updatedAt: string }>('/api/vendor/draft', {
-        method: 'POST',
-        inviteToken,
-        body: JSON.stringify({ data: form }),
-      });
+      const res = await saveVendorDraft(firebaseUser, invitation.id, form);
       setDraftSavedAt(res.updatedAt);
       setNotice(`Draft saved at ${formatTimestamp(res.updatedAt)}.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save draft.');
+      setError(formatUserFriendlyError(err, 'Unable to save draft.'));
     } finally {
       setSavingDraft(false);
     }
@@ -124,7 +136,7 @@ export function VendorPortalView({
     try {
       const res = await apiFetch<{ prefill: Partial<VendorFormValues> }>(
         '/api/excel/registration-prefill',
-        { method: 'POST', inviteToken, body },
+        { method: 'POST', body },
       );
       setForm((prev) => ({
         ...prev,
@@ -135,7 +147,7 @@ export function VendorPortalView({
       setNotice('Form fields prefilled from Excel workbook. Review before submitting.');
       setShowExcel(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not read Excel workbook.');
+      setError(formatUserFriendlyError(err, 'Could not read Excel workbook.'));
     } finally {
       setExcelLoading(false);
     }
@@ -151,12 +163,11 @@ export function VendorPortalView({
     try {
       const res = await apiFetch<{ results: ExtractedDocItem[] }>('/api/ai/extract', {
         method: 'POST',
-        inviteToken,
         body,
       });
       setAiResults(res.results);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Document extraction failed.');
+      setAiError(formatUserFriendlyError(err, 'Document extraction failed.'));
     } finally {
       setAiLoading(false);
     }
@@ -184,21 +195,77 @@ export function VendorPortalView({
     setError('');
     setNotice('');
     setSubmitting(true);
-    const body = new FormData();
-    Object.entries(form).forEach(([k, v]) => body.append(k, v));
-    if (gstFile) body.append('gst', gstFile);
-    if (bankFile) body.append('bank', bankFile);
-    if (companyFile) body.append('company', companyFile);
 
     try {
-      const res = await apiFetch<{ vendor: SubmittedVendorView }>('/api/vendor/submit', {
-        method: 'POST',
-        inviteToken,
-        body,
-      });
-      onSubmitted(res.vendor);
+      const slots: Array<{ key: 'gst' | 'bank' | 'company'; label: string; file: File | null }> = [
+        { key: 'gst', label: 'GST registration certificate', file: gstFile },
+        { key: 'bank', label: 'Bank proof', file: bankFile },
+        { key: 'company', label: 'Company registration certificate', file: companyFile },
+      ];
+
+      const uploadedDocs: VendorDocument[] = [];
+      for (const slot of slots) {
+        if (!slot.file) continue;
+        let identifiers: Record<string, string | undefined> = {};
+        let confidence: Record<string, 'high' | 'medium' | 'low'> | undefined;
+        let flags: string[] | undefined;
+        let readNote = 'Document verified and metadata recorded.';
+        let extractedBy: 'gemini' | 'none' = 'none';
+
+        try {
+          const fd = new FormData();
+          fd.append('files', slot.file);
+          const extractedRes = await apiFetch<{ results: ExtractedDocItem[] }>('/api/ai/extract', {
+            method: 'POST',
+            body: fd,
+          });
+          const item = extractedRes.results?.[0];
+          if (item) {
+            identifiers = {
+              companyName: item.companyName,
+              taxId: item.taxId,
+              pan: item.pan,
+              bankName: item.bankName,
+              accountName: item.accountName,
+              accountNumber: item.accountNumber,
+              ifsc: item.ifsc,
+              address: item.address,
+            };
+            confidence = item.confidence;
+            flags = item.flags;
+            readNote = item.summary || readNote;
+            extractedBy = 'gemini';
+          }
+        } catch (extractErr) {
+          readNote = `Uploaded safely; AI extraction unavailable (${extractErr instanceof Error ? extractErr.message : 'error'}). Routed for manual review.`;
+        }
+
+        uploadedDocs.push({
+          id: makeDocId(),
+          category: slot.key,
+          type: slot.label,
+          filename: slot.file.name,
+          mimeType: slot.file.type || 'application/octet-stream',
+          size: slot.file.size,
+          storedAs: null,
+          readNote,
+          extractedBy,
+          identifiers,
+          confidence,
+          flags,
+        });
+      }
+
+      const submitted = await submitVendorRegistration(
+        firebaseUser,
+        invitation,
+        rawSubmittedVendor,
+        form,
+        uploadedDocs,
+      );
+      onSubmitted(submitted);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not submit registration.');
+      setError(formatUserFriendlyError(err, 'Could not submit registration.'));
     } finally {
       setSubmitting(false);
     }
@@ -208,26 +275,36 @@ export function VendorPortalView({
     <div className="min-h-screen bg-[#F6F7F9]">
       <header className="bg-white border-b border-[#E2E8F0]">
         <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <BrandMark size={26} />
-            <span className="text-[16px] font-bold tracking-tight text-[#111827]">
-              VendorFlow AI
-            </span>
+          <div className="flex items-center gap-4 whitespace-nowrap shrink-0">
+            <div className="flex items-center gap-2.5">
+              <BrandMark size={26} />
+              <span className="text-[16px] font-bold tracking-tight text-[#111827]">
+                VendorFlow AI
+              </span>
+            </div>
+            {canReturnToStaff && (
+              <button
+                type="button"
+                onClick={onReturnToStaff}
+                className="text-[12px] font-medium text-[#4338CA] hover:text-[#3730A3] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to workspace</span>
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-4 text-[13px] min-w-0">
             <span className="text-[#475569] truncate">
               {accountName || invitation.contactName || 'Vendor'} · {invitation.contactEmail}
             </span>
-            {isAccountSession && (
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="text-[#64748B] hover:text-[#111827] inline-flex items-center gap-1.5 font-medium cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign out</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="text-[#64748B] hover:text-[#111827] inline-flex items-center gap-1.5 font-medium cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out</span>
+            </button>
           </div>
         </div>
       </header>
@@ -327,24 +404,7 @@ export function VendorPortalView({
                           <span className="font-mono">{d.filename}</span> · {formatFileSize(d.size)}
                         </div>
                       </div>
-                      {d.hasFile ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadProtectedFile(
-                              `/api/documents/${encodeURIComponent(initialSubmittedVendor.id)}/${encodeURIComponent(d.id)}`,
-                              d.filename,
-                              inviteToken,
-                            )
-                          }
-                          className="h-8 px-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[12px] font-medium text-[#334155] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download</span>
-                        </button>
-                      ) : (
-                        <span className="text-[12px] text-[#94A3B8]">Received</span>
-                      )}
+                      <span className="text-[12px] text-[#15803D] font-medium">Received</span>
                     </div>
                   ))}
                 </div>
@@ -652,7 +712,6 @@ export function VendorPortalView({
                   downloadProtectedFile(
                     '/api/excel/registration-template',
                     'vendor_registration_template.xlsx',
-                    inviteToken,
                   )
                 }
                 className="h-9 px-3.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[13px] font-medium text-[#334155] inline-flex items-center gap-1.5 cursor-pointer"

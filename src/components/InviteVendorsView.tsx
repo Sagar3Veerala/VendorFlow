@@ -15,8 +15,16 @@ import {
   downloadProtectedFile,
   formatTimestamp,
 } from '../lib/api';
+import {
+  createBulkVendorInvitations,
+  createVendorInvitation,
+  fetchInvitations,
+  resendVendorInvitation,
+  revokeVendorInvitation,
+} from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
 import { StatusText } from './StatusIndicators';
-import type { InvitationItem } from '../types';
+import type { InvitationItem, SafeInternalUser } from '../types';
 
 interface BulkPreviewRow {
   company: string;
@@ -30,10 +38,15 @@ interface CreatedInvite {
   companyName: string;
   email: string;
   link: string;
-  emailBody?: string;
 }
 
-export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: () => void }) {
+export function InviteVendorsView({
+  currentUser,
+  onOpenVendorPortal,
+}: {
+  currentUser: SafeInternalUser;
+  onOpenVendorPortal: () => void;
+}) {
   const [invitations, setInvitations] = useState<InvitationItem[]>([]);
   const [publicUrl, setPublicUrl] = useState('');
   const [copiedPublic, setCopiedPublic] = useState(false);
@@ -58,14 +71,11 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
   async function loadInvitations() {
     setLoading(true);
     try {
-      const res = await apiFetch<{
-        publicPortalUrl: string;
-        invitations: InvitationItem[];
-      }>('/api/invitations');
+      const res = await fetchInvitations();
       setPublicUrl(res.publicPortalUrl);
       setInvitations(res.invitations);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load invitations.');
+      setError(formatUserFriendlyError(err, 'Unable to load invitations.'));
     } finally {
       setLoading(false);
     }
@@ -80,17 +90,14 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
     setError('');
     setInviting(true);
     try {
-      const res = await apiFetch<{ invitation: CreatedInvite }>('/api/invitations', {
-        method: 'POST',
-        body: JSON.stringify({ companyName, contactName, email }),
-      });
-      setLatestInvite(res.invitation);
+      const created = await createVendorInvitation(companyName, contactName, email, currentUser);
+      setLatestInvite(created);
       setCompanyName('');
       setContactName('');
       setEmail('');
       await loadInvitations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create invitation.');
+      setError(formatUserFriendlyError(err, 'Could not create invitation.'));
     } finally {
       setInviting(false);
     }
@@ -104,14 +111,28 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await apiFetch<{ rows: BulkPreviewRow[] }>('/api/excel/invite-preview', {
-        method: 'POST',
-        body: form,
-      });
-      setPreviewRows(res.rows);
+      const res = await apiFetch<{ rows: Array<{ company: string; contact: string; email: string }> }>(
+        '/api/excel/invite-preview',
+        { method: 'POST', body: form },
+      );
+      const activeEmails = new Set(
+        invitations
+          .filter(
+            (i) =>
+              i.status !== 'Revoked' &&
+              (i.status === 'Submitted' || new Date(i.expiresAt).getTime() > Date.now()),
+          )
+          .map((i) => i.contactEmail.toLowerCase()),
+      );
+      setPreviewRows(
+        res.rows.map((r) => ({
+          ...r,
+          duplicate: activeEmails.has(r.email.trim().toLowerCase()),
+        })),
+      );
     } catch (err) {
       setPreviewRows([]);
-      setError(err instanceof Error ? err.message : 'Could not parse Excel workbook.');
+      setError(formatUserFriendlyError(err, 'Could not parse Excel workbook.'));
     }
   }
 
@@ -119,41 +140,36 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
     setBulkLoading(true);
     setError('');
     try {
-      const res = await apiFetch<{ created: CreatedInvite[] }>('/api/invitations/bulk', {
-        method: 'POST',
-        body: JSON.stringify({ rows: previewRows, skipDuplicates }),
-      });
-      setBulkCreated(res.created);
+      const created = await createBulkVendorInvitations(previewRows, skipDuplicates, currentUser);
+      setBulkCreated(created);
       setPreviewRows([]);
       await loadInvitations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bulk invitation failed.');
+      setError(formatUserFriendlyError(err, 'Bulk invitation failed.'));
     } finally {
       setBulkLoading(false);
     }
   }
 
-  async function handleResend(id: string) {
+  async function handleResend(inv: InvitationItem) {
     setError('');
     try {
-      const res = await apiFetch<{ link: string }>(`/api/invitations/${encodeURIComponent(id)}/resend`, {
-        method: 'POST',
-      });
-      setActiveActionLink({ id, link: res.link });
+      const res = await resendVendorInvitation(inv.id, inv.contactEmail, currentUser);
+      setActiveActionLink({ id: inv.id, link: res.link });
       await loadInvitations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend invitation.');
+      setError(formatUserFriendlyError(err, 'Could not resend invitation.'));
     }
   }
 
-  async function handleRevoke(id: string) {
+  async function handleRevoke(inv: InvitationItem) {
     setError('');
     try {
-      await apiFetch(`/api/invitations/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
-      if (activeActionLink?.id === id) setActiveActionLink(null);
+      await revokeVendorInvitation(inv.id, inv.contactEmail, currentUser);
+      if (activeActionLink?.id === inv.id) setActiveActionLink(null);
       await loadInvitations();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not revoke invitation.');
+      setError(formatUserFriendlyError(err, 'Could not revoke invitation.'));
     }
   }
 
@@ -173,7 +189,7 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
             Universal vendor registration link
           </h2>
           <p className="text-[13px] text-[#64748B] mt-0.5">
-            Share this reusable link with vendors. Each vendor creates a private account and completes their own registration.
+            Share this reusable link with vendors. Each vendor signs in with Google and completes their own private registration.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -461,7 +477,7 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
                           <div className="inline-flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => handleResend(inv.id)}
+                              onClick={() => handleResend(inv)}
                               className="text-[12px] font-medium text-[#4338CA] hover:text-[#3730A3] inline-flex items-center gap-1 cursor-pointer"
                             >
                               <RefreshCw className="w-3 h-3" />
@@ -469,7 +485,7 @@ export function InviteVendorsView({ onOpenVendorPortal }: { onOpenVendorPortal: 
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleRevoke(inv.id)}
+                              onClick={() => handleRevoke(inv)}
                               className="text-[12px] font-medium text-[#BE123C] hover:text-[#9F1239] inline-flex items-center gap-1 cursor-pointer"
                             >
                               <XCircle className="w-3 h-3" />

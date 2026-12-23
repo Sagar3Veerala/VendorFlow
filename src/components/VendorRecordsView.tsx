@@ -4,29 +4,34 @@ import {
   Check,
   Copy,
   Download,
-  Eye,
   FileText,
   Loader2,
   Search,
   Sparkles,
-  X,
 } from 'lucide-react';
 import {
   apiFetch,
   copyToClipboard,
-  downloadProtectedFile,
   exportCsv,
-  fetchProtectedBlobUrl,
   formatFileSize,
   formatPendingAge,
   formatTimestamp,
 } from '../lib/api';
+import {
+  fetchVendorDetail,
+  fetchVendors,
+  postVendorComment,
+  recordVendorDecision,
+  requestVendorUpdate,
+} from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
 import { RiskText, StatusText } from './StatusIndicators';
 import type {
+  AuditEvent,
   ReviewBrief,
+  SafeInternalUser,
   VendorComment,
   VendorRecord,
-  AuditEvent,
 } from '../types';
 
 type DetailTab = 'overview' | 'documents' | 'checks' | 'activity' | 'actions';
@@ -37,6 +42,7 @@ export function VendorRecordsView({
   onSelectVendor,
   onOpenInvite,
   isAdmin,
+  currentUser,
   onCountsChanged,
 }: {
   mode: 'all' | 'queue';
@@ -44,6 +50,7 @@ export function VendorRecordsView({
   onSelectVendor: (id: string | null) => void;
   onOpenInvite: () => void;
   isAdmin: boolean;
+  currentUser: SafeInternalUser;
   onCountsChanged: () => void;
 }) {
   const [vendors, setVendors] = useState<VendorRecord[]>([]);
@@ -64,15 +71,13 @@ export function VendorRecordsView({
     setLoading(true);
     setError('');
     try {
-      const qs = new URLSearchParams();
-      if (mode === 'queue') qs.set('status', 'Pending');
-      else if (statusFilter !== 'All') qs.set('status', statusFilter);
-      if (riskFilter !== 'All') qs.set('risk', riskFilter);
-      if (search.trim()) qs.set('search', search.trim());
-      const res = await apiFetch<{ vendors: VendorRecord[] }>(`/api/vendors?${qs.toString()}`);
-      setVendors(res.vendors);
+      const list = await fetchVendors({
+        status: mode === 'queue' ? 'Pending' : statusFilter,
+        risk: riskFilter,
+      });
+      setVendors(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load vendor records.');
+      setError(formatUserFriendlyError(err, 'Unable to load vendor records.'));
     } finally {
       setLoading(false);
     }
@@ -100,6 +105,7 @@ export function VendorRecordsView({
     return (
       <VendorDetailPanel
         vendorId={selectedVendorId}
+        currentUser={currentUser}
         onBack={() => {
           onSelectVendor(null);
           loadList();
@@ -345,17 +351,19 @@ export function VendorRecordsView({
 
 function VendorDetailPanel({
   vendorId,
+  currentUser,
   onBack,
   onUpdated,
 }: {
   vendorId: string;
+  currentUser: SafeInternalUser;
   onBack: () => void;
   onUpdated: () => void;
 }) {
   const [vendor, setVendor] = useState<VendorRecord | null>(null);
   const [comments, setComments] = useState<VendorComment[]>([]);
   const [history, setHistory] = useState<AuditEvent[]>([]);
-  const [hasLinkedInvite, setHasLinkedInvite] = useState(false);
+  const [linkedInviteId, setLinkedInviteId] = useState<string | null>(null);
   const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -380,34 +388,22 @@ function VendorDetailPanel({
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState('');
 
-  // Preview modal
-  const [previewDoc, setPreviewDoc] = useState<{
-    filename: string;
-    mimeType: string;
-    url: string;
-  } | null>(null);
-
   async function loadDetail() {
     setLoading(true);
     setError('');
     try {
-      const res = await apiFetch<{
-        vendor: VendorRecord;
-        comments: VendorComment[];
-        history: AuditEvent[];
-        hasLinkedInvite: boolean;
-      }>(`/api/vendors/${encodeURIComponent(vendorId)}`);
+      const res = await fetchVendorDetail(vendorId);
       setVendor(res.vendor);
       setComments(res.comments);
       setHistory(res.history);
-      setHasLinkedInvite(res.hasLinkedInvite);
+      setLinkedInviteId(res.linkedInviteId);
 
       const issues = res.vendor.findings.map((f) => `- ${f.finding}`).join('\n');
       setRequestMessage(
         `Hello ${res.vendor.contactName || 'Vendor'},\n\nPlease review and update your registration details or supporting documents:\n${issues || '- Please provide the additional information requested by Procurement.'}\n\nUse your secure VendorFlow link to resubmit.\n\nRegards,\nProcurement Team`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load vendor record.');
+      setError(formatUserFriendlyError(err, 'Unable to load vendor record.'));
     } finally {
       setLoading(false);
     }
@@ -415,24 +411,19 @@ function VendorDetailPanel({
 
   useEffect(() => {
     loadDetail();
-    return () => {
-      if (previewDoc?.url) URL.revokeObjectURL(previewDoc.url);
-    };
   }, [vendorId]);
 
   async function handlePostComment(e: React.FormEvent) {
     e.preventDefault();
     if (!commentText.trim()) return;
     setPostingComment(true);
+    setError('');
     try {
-      await apiFetch(`/api/vendors/${encodeURIComponent(vendorId)}/comments`, {
-        method: 'POST',
-        body: JSON.stringify({ body: commentText.trim() }),
-      });
+      await postVendorComment(vendorId, commentText.trim(), currentUser);
       setCommentText('');
       await loadDetail();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not post note.');
+      setError(formatUserFriendlyError(err, 'Could not post note.'));
     } finally {
       setPostingComment(false);
     }
@@ -442,15 +433,12 @@ function VendorDetailPanel({
     setDeciding(true);
     setError('');
     try {
-      await apiFetch(`/api/vendors/${encodeURIComponent(vendorId)}/decision`, {
-        method: 'POST',
-        body: JSON.stringify({ decision, note: decisionNote.trim() }),
-      });
+      await recordVendorDecision(vendorId, decision, decisionNote.trim(), currentUser);
       setDecisionNote('');
       await loadDetail();
       onUpdated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record decision.');
+      setError(formatUserFriendlyError(err, 'Could not record decision.'));
     } finally {
       setDeciding(false);
     }
@@ -458,50 +446,42 @@ function VendorDetailPanel({
 
   async function handleRequestUpdate(e: React.FormEvent) {
     e.preventDefault();
+    if (!vendor || !linkedInviteId) return;
     setSendingUpdate(true);
     setError('');
     try {
-      const res = await apiFetch<{ link: string }>(
-        `/api/vendors/${encodeURIComponent(vendorId)}/request-update`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ requestType, message: requestMessage }),
-        },
+      const res = await requestVendorUpdate(
+        vendorId,
+        linkedInviteId,
+        vendor.email,
+        requestType,
+        requestMessage,
+        currentUser,
       );
       setGeneratedLink(res.link);
       await loadDetail();
       onUpdated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create update link.');
+      setError(formatUserFriendlyError(err, 'Could not create update link.'));
     } finally {
       setSendingUpdate(false);
     }
   }
 
   async function handleGenerateBrief() {
+    if (!vendor) return;
     setBriefLoading(true);
     setBriefError('');
     try {
       const res = await apiFetch<{ brief: ReviewBrief }>('/api/ai/review-brief', {
         method: 'POST',
-        body: JSON.stringify({ vendorId }),
+        body: JSON.stringify({ vendor, comments }),
       });
       setBrief(res.brief);
     } catch (err) {
-      setBriefError(err instanceof Error ? err.message : 'Unable to generate review brief.');
+      setBriefError(formatUserFriendlyError(err, 'Unable to generate review brief.'));
     } finally {
       setBriefLoading(false);
-    }
-  }
-
-  async function handlePreviewDocument(docId: string, filename: string, mimeType: string) {
-    try {
-      const url = await fetchProtectedBlobUrl(
-        `/api/documents/${encodeURIComponent(vendorId)}/${encodeURIComponent(docId)}`,
-      );
-      setPreviewDoc({ filename, mimeType, url });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Preview unavailable.');
     }
   }
 
@@ -706,11 +686,11 @@ function VendorDetailPanel({
               No supporting documents were attached to this submission.
             </div>
           ) : (
-            vendor.documents.map((doc) => {
-              const entries = Object.entries(doc.identifiers || {}).filter(([, v]) => Boolean(v));
+            vendor.documents.map((docItem) => {
+              const entries = Object.entries(docItem.identifiers || {}).filter(([, v]) => Boolean(v));
               return (
                 <article
-                  key={doc.id}
+                  key={docItem.id}
                   className="bg-white border border-[#E2E8F0] rounded-xl p-5 space-y-3"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -718,48 +698,22 @@ function VendorDetailPanel({
                       <FileText className="w-5 h-5 text-[#4338CA] mt-0.5 shrink-0" />
                       <div>
                         <h3 className="text-[14px] font-semibold text-[#111827]">
-                          {doc.type}
+                          {docItem.type}
                         </h3>
                         <p className="text-[12px] text-[#64748B] mt-0.5">
-                          <span className="font-mono">{doc.filename}</span> · {formatFileSize(doc.size)} · {doc.readNote}
+                          <span className="font-mono">{docItem.filename}</span> · {formatFileSize(docItem.size)} · {docItem.readNote}
                         </p>
                       </div>
                     </div>
-                    {doc.storedAs ? (
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handlePreviewDocument(doc.id, doc.filename, doc.mimeType)}
-                          className="h-8 px-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[12px] font-medium text-[#334155] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Preview</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadProtectedFile(
-                              `/api/documents/${encodeURIComponent(vendor.id)}/${encodeURIComponent(doc.id)}`,
-                              doc.filename,
-                            )
-                          }
-                          className="h-8 px-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[12px] font-medium text-[#334155] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-[12px] text-[#94A3B8] whitespace-nowrap">
-                        Seeded demo metadata
-                      </span>
-                    )}
+                    <span className="text-[12px] text-[#64748B] whitespace-nowrap">
+                      {docItem.extractedBy === 'gemini' ? 'AI-verified metadata' : 'Uploaded metadata'}
+                    </span>
                   </div>
 
                   {entries.length > 0 && (
                     <div className="pt-3 border-t border-[#F1F5F9] grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
                       {entries.map(([key, val]) => {
-                        const conf = doc.confidence?.[key];
+                        const conf = docItem.confidence?.[key];
                         return (
                           <div key={key}>
                             <div className="text-[#64748B] capitalize">
@@ -785,9 +739,9 @@ function VendorDetailPanel({
                     </div>
                   )}
 
-                  {doc.flags && doc.flags.length > 0 && (
+                  {docItem.flags && docItem.flags.length > 0 && (
                     <div className="pt-2 text-[12px] text-[#BE123C]">
-                      Flags: {doc.flags.join(' · ')}
+                      Flags: {docItem.flags.join(' · ')}
                     </div>
                   )}
                 </article>
@@ -958,10 +912,10 @@ function VendorDetailPanel({
                     Request vendor update
                   </h3>
                   <p className="text-[13px] text-[#64748B] mt-0.5">
-                    Issue a secure 7-day link so the vendor can correct details or re-upload documents.
+                    Issue a 7-day update link so the vendor can correct details or re-upload documents.
                   </p>
                 </div>
-                {!hasLinkedInvite ? (
+                {!linkedInviteId ? (
                   <p className="text-[13px] text-[#64748B]">
                     No invitation record is linked to this vendor, so an update link cannot be issued.
                   </p>
@@ -1085,65 +1039,18 @@ function VendorDetailPanel({
                     ))}
                   </ul>
                 </div>
-                {vendor.status !== 'Approved' && hasLinkedInvite && (
+                {vendor.status !== 'Approved' && linkedInviteId && (
                   <button
                     type="button"
                     onClick={() => setRequestMessage(brief.emailBody)}
                     className="w-full h-9 px-3 rounded-lg bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] text-[12px] font-medium cursor-pointer"
                   >
-                    Use drafted email in update request
+                    Use drafted email in update message
                   </button>
                 )}
               </div>
             )}
           </section>
-        </div>
-      )}
-
-      {previewDoc && (
-        <div
-          className="fixed inset-0 z-50 bg-[#0F172A]/60 flex items-center justify-center p-4"
-          onClick={() => {
-            URL.revokeObjectURL(previewDoc.url);
-            setPreviewDoc(null);
-          }}
-        >
-          <div
-            className="bg-white rounded-xl border border-[#E2E8F0] w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-              <span className="text-[14px] font-semibold text-[#111827] truncate">
-                {previewDoc.filename}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  URL.revokeObjectURL(previewDoc.url);
-                  setPreviewDoc(null);
-                }}
-                className="p-1.5 rounded-md hover:bg-[#F1F5F9] text-[#64748B] cursor-pointer"
-                aria-label="Close preview"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-auto bg-[#F8FAFC] p-4 flex items-center justify-center min-h-[420px]">
-              {previewDoc.mimeType.startsWith('image/') ? (
-                <img
-                  src={previewDoc.url}
-                  alt={previewDoc.filename}
-                  className="max-w-full max-h-[72vh] rounded-lg border border-[#E2E8F0]"
-                />
-              ) : (
-                <iframe
-                  src={previewDoc.url}
-                  title={previewDoc.filename}
-                  className="w-full h-[72vh] rounded-lg border border-[#E2E8F0] bg-white"
-                />
-              )}
-            </div>
-          </div>
         </div>
       )}
     </div>

@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Copy, KeyRound, Loader2, RefreshCw, UserPlus } from 'lucide-react';
-import { apiFetch, copyToClipboard, formatTimestamp } from '../lib/api';
+import { Copy, Loader2, UserPlus } from 'lucide-react';
+import { copyToClipboard, formatTimestamp } from '../lib/api';
+import {
+  fetchStaffDirectory,
+  inviteStaffMember,
+  updateStaffMember,
+  type StaffDirectoryRow,
+} from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
 import { StatusText } from './StatusIndicators';
 import type { InternalRole, SafeInternalUser } from '../types';
 
 export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
-  const [users, setUsers] = useState<SafeInternalUser[]>([]);
+  const [users, setUsers] = useState<StaffDirectoryRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ text: string; link?: string } | null>(null);
@@ -18,18 +25,19 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
   const [saving, setSaving] = useState(false);
 
   // Edit user state
-  const [editing, setEditing] = useState<SafeInternalUser | null>(null);
+  const [editing, setEditing] = useState<StaffDirectoryRow | null>(null);
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState<InternalRole>('Approver');
-  const [editStatus, setEditStatus] = useState<'Active' | 'Inactive'>('Active');
+  const [editStatus, setEditStatus] = useState<'Active' | 'Inactive' | 'Invited' | 'Revoked'>('Active');
 
   async function loadUsers() {
     setLoading(true);
+    setError('');
     try {
-      const res = await apiFetch<{ users: SafeInternalUser[] }>('/api/users');
-      setUsers(res.users);
+      const list = await fetchStaffDirectory();
+      setUsers(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load users.');
+      setError(formatUserFriendlyError(err, 'Unable to load users.'));
     } finally {
       setLoading(false);
     }
@@ -45,16 +53,10 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
     setNotice(null);
     setSaving(true);
     try {
-      const res = await apiFetch<{ user: SafeInternalUser; activationLink: string }>(
-        '/api/users',
-        {
-          method: 'POST',
-          body: JSON.stringify({ name: addName, email: addEmail, role: addRole }),
-        },
-      );
+      const res = await inviteStaffMember(addName, addEmail, addRole, currentUser);
       setNotice({
-        text: `Activation link created for ${res.user.email} (${res.user.role}). Share this one-time link:`,
-        link: res.activationLink,
+        text: `${res.email} has been granted ${res.role} access. Share the workspace link so they can sign in with Google:`,
+        link: res.workspaceLink,
       });
       setAddName('');
       setAddEmail('');
@@ -62,7 +64,7 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
       setShowAdd(false);
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add user.');
+      setError(formatUserFriendlyError(err, 'Could not grant staff access.'));
     } finally {
       setSaving(false);
     }
@@ -74,53 +76,18 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
     setError('');
     setSaving(true);
     try {
-      await apiFetch(`/api/users/${encodeURIComponent(editing.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          name: editName,
-          role: editRole,
-          status: editing.status === 'Invited' ? undefined : editStatus,
-        }),
-      });
-      setNotice({ text: `Updated ${editName}'s account.` });
+      await updateStaffMember(
+        editing,
+        { name: editName, role: editRole, status: editStatus },
+        currentUser,
+      );
+      setNotice({ text: `Updated ${editName}'s workspace permissions.` });
       setEditing(null);
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update user.');
+      setError(formatUserFriendlyError(err, 'Could not update user.'));
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleResendInvite(user: SafeInternalUser) {
-    setError('');
-    try {
-      const res = await apiFetch<{ activationLink: string }>(
-        `/api/users/${encodeURIComponent(user.id)}/resend-invite`,
-        { method: 'POST' },
-      );
-      setNotice({
-        text: `Fresh activation link issued for ${user.email}:`,
-        link: res.activationLink,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend activation link.');
-    }
-  }
-
-  async function handleResetPassword(user: SafeInternalUser) {
-    setError('');
-    try {
-      const res = await apiFetch<{ resetLink: string }>(
-        `/api/users/${encodeURIComponent(user.id)}/reset-password`,
-        { method: 'POST' },
-      );
-      setNotice({
-        text: `24-hour password reset link issued for ${user.email}:`,
-        link: res.resetLink,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not issue reset link.');
     }
   }
 
@@ -128,7 +95,7 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[14px] text-[#64748B]">
-          Manage Admin and Approver accounts, one-time activation links, and 24-hour password resets.
+          Pre-authorize Admin and Approver Google work emails. Access applies across all workspace links.
         </p>
         <button
           type="button"
@@ -175,7 +142,7 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
           onSubmit={handleAddUser}
           className="bg-white border border-[#E2E8F0] rounded-xl p-6 space-y-4"
         >
-          <h2 className="text-[15px] font-semibold text-[#111827]">Add an employee</h2>
+          <h2 className="text-[15px] font-semibold text-[#111827]">Grant staff access</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-[12px] font-medium text-[#475569] mb-1">
@@ -186,18 +153,20 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
                 required
                 value={addName}
                 onChange={(e) => setAddName(e.target.value)}
+                placeholder="Priya Nair"
                 className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] text-[14px] focus:border-[#4338CA] focus:outline-none"
               />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-[#475569] mb-1">
-                Work email *
+                Google work email *
               </label>
               <input
                 type="email"
                 required
                 value={addEmail}
                 onChange={(e) => setAddEmail(e.target.value)}
+                placeholder="colleague@company.com"
                 className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] text-[14px] focus:border-[#4338CA] focus:outline-none"
               />
             </div>
@@ -222,7 +191,7 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
               className="h-9 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] text-white text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Create activation link</span>
+              <span>Authorize employee</span>
             </button>
             <button
               type="button"
@@ -262,7 +231,7 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
               </label>
               <select
                 value={editRole}
-                disabled={editing.id === currentUser.id}
+                disabled={editing.source === 'user' && editing.id === currentUser.id}
                 onChange={(e) => setEditRole(e.target.value as InternalRole)}
                 className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white disabled:bg-[#F8FAFC] text-[14px] focus:border-[#4338CA] focus:outline-none"
               >
@@ -275,13 +244,18 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
                 Status
               </label>
               <select
-                value={editing.status === 'Invited' ? 'Invited' : editStatus}
-                disabled={editing.id === currentUser.id || editing.status === 'Invited'}
-                onChange={(e) => setEditStatus(e.target.value as 'Active' | 'Inactive')}
+                value={editStatus}
+                disabled={editing.source === 'user' && editing.id === currentUser.id}
+                onChange={(e) =>
+                  setEditStatus(e.target.value as 'Active' | 'Inactive' | 'Invited' | 'Revoked')
+                }
                 className="w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white disabled:bg-[#F8FAFC] text-[14px] focus:border-[#4338CA] focus:outline-none"
               >
-                {editing.status === 'Invited' ? (
-                  <option value="Invited">Invited</option>
+                {editing.source === 'invite' ? (
+                  <>
+                    <option value="Invited">Invited</option>
+                    <option value="Revoked">Revoked</option>
+                  </>
                 ) : (
                   <>
                     <option value="Active">Active</option>
@@ -332,10 +306,10 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
                 </tr>
               ) : (
                 users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#F8FAFC]">
+                  <tr key={`${u.source}-${u.id}`} className="hover:bg-[#F8FAFC]">
                     <td className="py-3 px-5 font-medium text-[#111827] whitespace-nowrap">
                       {u.name}
-                      {u.id === currentUser.id && (
+                      {u.source === 'user' && u.id === currentUser.id && (
                         <span className="ml-1.5 text-[12px] font-normal text-[#64748B]">(you)</span>
                       )}
                     </td>
@@ -343,7 +317,13 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
                     <td className="py-3 px-4 text-[#334155] whitespace-nowrap">{u.role}</td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <StatusText
-                        status={u.status === 'Active' ? 'Approved' : u.status === 'Invited' ? 'Pending' : 'Rejected'}
+                        status={
+                          u.status === 'Active'
+                            ? 'Approved'
+                            : u.status === 'Invited'
+                              ? 'Pending'
+                              : 'Rejected'
+                        }
                         labelOverride={u.status}
                       />
                     </td>
@@ -351,41 +331,19 @@ export function UsersView({ currentUser }: { currentUser: SafeInternalUser }) {
                       {formatTimestamp(u.lastLogin)}
                     </td>
                     <td className="py-3 px-5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3 text-[12px] font-medium">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditing(u);
-                            setEditName(u.name);
-                            setEditRole(u.role);
-                            setEditStatus(u.status === 'Inactive' ? 'Inactive' : 'Active');
-                            setShowAdd(false);
-                          }}
-                          className="text-[#4338CA] hover:text-[#3730A3] cursor-pointer"
-                        >
-                          Edit
-                        </button>
-                        {u.status === 'Invited' && (
-                          <button
-                            type="button"
-                            onClick={() => handleResendInvite(u)}
-                            className="text-[#475569] hover:text-[#111827] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <RefreshCw className="w-3 h-3" />
-                            <span>Resend</span>
-                          </button>
-                        )}
-                        {u.status === 'Active' && (
-                          <button
-                            type="button"
-                            onClick={() => handleResetPassword(u)}
-                            className="text-[#475569] hover:text-[#111827] inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            <span>Reset link</span>
-                          </button>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditing(u);
+                          setEditName(u.name);
+                          setEditRole(u.role);
+                          setEditStatus(u.status);
+                          setShowAdd(false);
+                        }}
+                        className="text-[12px] font-medium text-[#4338CA] hover:text-[#3730A3] cursor-pointer"
+                      >
+                        Edit
+                      </button>
                     </td>
                   </tr>
                 ))

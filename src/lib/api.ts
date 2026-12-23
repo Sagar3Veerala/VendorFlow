@@ -1,28 +1,13 @@
-// Session bearer token held strictly in memory (never persisted in localStorage/sessionStorage).
-let memoryToken: string | null = null;
-
-export function setAuthToken(token: string | null): void {
-  memoryToken = token;
-}
-
-export function getAuthToken(): string | null {
-  return memoryToken;
-}
-
-export interface ApiOptions extends RequestInit {
-  inviteToken?: string | null;
-}
+import { auth } from '../firebase';
 
 export async function apiFetch<T = unknown>(
   path: string,
-  options: ApiOptions = {},
+  options: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
-  }
-  if (options.inviteToken) {
-    headers.set('X-Invite-Token', options.inviteToken);
+  if (auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    headers.set('Authorization', `Bearer ${idToken}`);
   }
   const isFormData = options.body instanceof FormData;
   if (!isFormData && options.body && !headers.has('Content-Type')) {
@@ -44,14 +29,12 @@ export async function apiFetch<T = unknown>(
   return undefined as T;
 }
 
-export async function downloadProtectedFile(
-  url: string,
-  filename: string,
-  inviteToken?: string | null,
-): Promise<void> {
+export async function downloadProtectedFile(url: string, filename: string): Promise<void> {
   const headers = new Headers();
-  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
-  if (inviteToken) headers.set('X-Invite-Token', inviteToken);
+  if (auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+    headers.set('Authorization', `Bearer ${idToken}`);
+  }
   const res = await fetch(url, { headers });
   if (!res.ok) {
     throw new Error('Could not download file.');
@@ -65,19 +48,6 @@ export async function downloadProtectedFile(
   a.click();
   a.remove();
   URL.revokeObjectURL(objectUrl);
-}
-
-export async function fetchProtectedBlobUrl(
-  url: string,
-  inviteToken?: string | null,
-): Promise<string> {
-  const headers = new Headers();
-  if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
-  if (inviteToken) headers.set('X-Invite-Token', inviteToken);
-  const res = await fetch(url, { headers });
-  if (!res.ok) throw new Error('Unable to preview document.');
-  const blob = await res.blob();
-  return URL.createObjectURL(blob);
 }
 
 export function exportCsv(

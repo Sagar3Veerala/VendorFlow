@@ -1,8 +1,31 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, Loader2 } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRight, Loader2, ShieldAlert } from 'lucide-react';
+import { signInWithPopup } from 'firebase/auth';
 import { BrandMark } from './BrandMark';
-import { apiFetch, setAuthToken } from '../lib/api';
-import type { SafeInternalUser, VendorAccountInfo } from '../types';
+import { auth, googleProvider } from '../firebase';
+
+function GoogleGlyph() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
 
 function AuthShell({
   title,
@@ -39,648 +62,126 @@ function AuthShell({
   );
 }
 
-const inputCls =
-  'w-full h-10 px-3 rounded-lg border border-[#CBD5E1] bg-white text-[14px] text-[#111827] placeholder:text-[#94A3B8] focus:border-[#4338CA] focus:ring-2 focus:ring-[#4338CA]/15 focus:outline-none transition';
-const labelCls = 'block text-[13px] font-medium text-[#334155] mb-1.5';
-const primaryBtnCls =
-  'w-full h-10 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] disabled:opacity-60 text-white text-[14px] font-medium inline-flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap';
+function mapFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: string }).code)
+      : '';
+  if (code === 'auth/popup-closed-by-user') return 'Sign-in window was closed before completing.';
+  if (code === 'auth/popup-blocked') {
+    return 'Browser blocked the sign-in popup. Allow popups for this site and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not authorized for Google Sign-In yet. Open the app from your authorized link.';
+  }
+  return err instanceof Error ? err.message : 'Unable to sign in with Google.';
+}
 
-export function FirstRunAdminSetup({
-  onAuthenticated,
-  onOpenVendorPortal,
+export function GoogleWorkspaceSignInView({
+  mode,
+  inviteId,
+  onSwitchMode,
 }: {
-  onAuthenticated: (user: SafeInternalUser) => void;
-  onOpenVendorPortal: () => void;
+  mode: 'staff' | 'vendor';
+  inviteId?: string;
+  onSwitchMode: () => void;
 }) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleGoogleSignIn() {
     setError('');
-    if (password.length < 12) {
-      setError('Choose a password with at least 12 characters.');
-      return;
-    }
-    if (password !== confirm) {
-      setError('Passwords do not match.');
-      return;
-    }
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string; user: SafeInternalUser }>(
-        '/api/bootstrap/claim',
-        {
-          method: 'POST',
-          body: JSON.stringify({ name, email, password }),
-        },
-      );
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create Admin account.');
+      setError(mapFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
   }
 
+  const isVendor = mode === 'vendor';
+  const title = isVendor
+    ? inviteId
+      ? 'Sign in to open your invitation'
+      : 'Vendor registration portal'
+    : 'Sign in to VendorFlow AI';
+  const subtitle = isVendor
+    ? inviteId
+      ? 'Sign in with the Google account matching your invited email address to complete or update your registration.'
+      : 'Sign in with Google to create a private registration, save drafts, upload documents, and track status.'
+    : 'Sign in with your Google work account to review vendor submissions, manage invitations, and view audit history.';
+
   return (
     <AuthShell
-      title="Set up your workspace Admin"
-      subtitle="Create the first Admin account to access your preloaded vendor onboarding register and review workspace."
+      title={title}
+      subtitle={subtitle}
       footer={
         <button
           type="button"
-          onClick={onOpenVendorPortal}
+          onClick={onSwitchMode}
           className="text-[#4338CA] hover:text-[#3730A3] font-medium inline-flex items-center gap-1 cursor-pointer"
         >
-          <span>Open vendor self-registration portal</span>
+          <span>
+            {isVendor
+              ? 'Internal team member? Go to staff sign in'
+              : 'Registering as a vendor? Open the vendor portal'}
+          </span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className={labelCls} htmlFor="setup-name">
-            Full name
-          </label>
-          <input
-            id="setup-name"
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Alex Rivera"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls} htmlFor="setup-email">
-            Work email
-          </label>
-          <input
-            id="setup-email"
-            type="email"
-            required
-            autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="admin@company.com"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls} htmlFor="setup-password">
-            Password (12+ characters)
-          </label>
-          <input
-            id="setup-password"
-            type="password"
-            required
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 12 characters"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls} htmlFor="setup-confirm">
-            Confirm password
-          </label>
-          <input
-            id="setup-confirm"
-            type="password"
-            required
-            autoComplete="new-password"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-            placeholder="Repeat your password"
-            className={inputCls}
-          />
-        </div>
+      <div className="space-y-4">
         {error && (
-          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
+          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2.5">
             {error}
           </p>
         )}
-        <button type="submit" disabled={loading} className={primaryBtnCls}>
-          {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>Create Admin account</span>
+        <button
+          type="button"
+          disabled={loading}
+          onClick={handleGoogleSignIn}
+          className="w-full h-11 px-4 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] disabled:opacity-60 text-[#111827] text-[14px] font-medium inline-flex items-center justify-center gap-2.5 transition cursor-pointer whitespace-nowrap"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin text-[#4338CA]" /> : <GoogleGlyph />}
+          <span>Continue with Google</span>
         </button>
-      </form>
+        <p className="text-[12px] text-[#64748B] leading-relaxed">
+          {isVendor
+            ? 'Your registration details and documents are private to your account and the procurement review team.'
+            : 'Workspace Admin and Approver access is managed centrally in Users & roles and shared across all links.'}
+        </p>
+      </div>
     </AuthShell>
   );
 }
 
-export function InternalLoginView({
-  onAuthenticated,
-  onOpenVendorPortal,
+export function AccountInactiveView({
+  email,
+  onSignOut,
 }: {
-  onAuthenticated: (user: SafeInternalUser) => void;
-  onOpenVendorPortal: () => void;
+  email: string;
+  onSignOut: () => void;
 }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await apiFetch<{ token: string; user: SafeInternalUser }>(
-        '/api/auth/internal/login',
-        {
-          method: 'POST',
-          body: JSON.stringify({ email, password }),
-        },
-      );
-      setAuthToken(res.token);
-      onAuthenticated(res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <AuthShell
-      title="Sign in to your workspace"
-      subtitle="Enter your staff credentials to review submissions, manage invitations, and view audit history."
-      footer={
+      title="Account deactivated"
+      subtitle={`Your account (${email}) is currently inactive. Contact your workspace Admin to restore access.`}
+    >
+      <div className="space-y-4">
+        <div className="flex items-start gap-2.5 text-[13px] text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3.5 py-3">
+          <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>Sign out to switch to a different Google account.</span>
+        </div>
         <button
           type="button"
-          onClick={onOpenVendorPortal}
-          className="text-[#4338CA] hover:text-[#3730A3] font-medium inline-flex items-center gap-1 cursor-pointer"
+          onClick={onSignOut}
+          className="w-full h-10 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] text-white text-[14px] font-medium cursor-pointer"
         >
-          <span>Registering as a vendor? Open the vendor portal</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
-      }
-    >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className={labelCls} htmlFor="login-email">
-            Work email
-          </label>
-          <input
-            id="login-email"
-            type="email"
-            required
-            autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@company.com"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls} htmlFor="login-password">
-            Password
-          </label>
-          <input
-            id="login-password"
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Your password"
-            className={inputCls}
-          />
-        </div>
-        {error && (
-          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
-            {error}
-          </p>
-        )}
-        <button type="submit" disabled={loading} className={primaryBtnCls}>
-          {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>Sign in</span>
-        </button>
-      </form>
-    </AuthShell>
-  );
-}
-
-export function StaffActivationView({
-  token,
-  onDone,
-}: {
-  token: string;
-  onDone: () => void;
-}) {
-  const [info, setInfo] = useState<{ name: string; email: string; role: string } | null>(null);
-  const [loadErr, setLoadErr] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState('');
-  const [done, setDone] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    apiFetch<{ name: string; email: string; role: string }>(
-      `/api/auth/staff/invite-info?token=${encodeURIComponent(token)}`,
-    )
-      .then(setInfo)
-      .catch((err) => setLoadErr(err instanceof Error ? err.message : 'Invalid activation link.'));
-  }, [token]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    if (password.length < 12) {
-      setError('Choose a password with at least 12 characters.');
-      return;
-    }
-    if (password !== confirm) {
-      setError('Passwords do not match.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await apiFetch('/api/auth/staff/activate', {
-        method: 'POST',
-        body: JSON.stringify({ token, password }),
-      });
-      setDone(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not activate account.');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <AuthShell
-      title="Activate your account"
-      subtitle="Set a password to join your team's VendorFlow workspace."
-    >
-      {loadErr ? (
-        <div className="space-y-4">
-          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2.5">
-            {loadErr}
-          </p>
-          <button type="button" onClick={onDone} className={primaryBtnCls}>
-            Return to sign in
-          </button>
-        </div>
-      ) : done ? (
-        <div className="space-y-4">
-          <div className="flex items-start gap-2.5 text-[14px] text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg px-3.5 py-3">
-            <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
-            <span>Your account is active. You can now sign in with your work email.</span>
-          </div>
-          <button type="button" onClick={onDone} className={primaryBtnCls}>
-            Go to sign in
-          </button>
-        </div>
-      ) : !info ? (
-        <div className="flex items-center gap-2 text-[14px] text-[#64748B]">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Checking invitation link…</span>
-        </div>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <p className="text-[13px] text-[#475569] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-3 py-2.5">
-            Welcome, <span className="font-semibold text-[#111827]">{info.name}</span>. Role:{' '}
-            <span className="font-medium text-[#111827]">{info.role}</span> · {info.email}
-          </p>
-          <div>
-            <label className={labelCls} htmlFor="act-password">
-              Create password (12+ characters)
-            </label>
-            <input
-              id="act-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls} htmlFor="act-confirm">
-              Confirm password
-            </label>
-            <input
-              id="act-confirm"
-              type="password"
-              required
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          {error && (
-            <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
-              {error}
-            </p>
-          )}
-          <button type="submit" disabled={submitting} className={primaryBtnCls}>
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>Activate account</span>
-          </button>
-        </form>
-      )}
-    </AuthShell>
-  );
-}
-
-export function PasswordResetView({
-  token,
-  onDone,
-}: {
-  token: string;
-  onDone: () => void;
-}) {
-  const [info, setInfo] = useState<{ name: string; email: string } | null>(null);
-  const [loadErr, setLoadErr] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState('');
-  const [done, setDone] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    apiFetch<{ name: string; email: string }>(
-      `/api/auth/staff/reset-info?token=${encodeURIComponent(token)}`,
-    )
-      .then(setInfo)
-      .catch((err) => setLoadErr(err instanceof Error ? err.message : 'Invalid reset link.'));
-  }, [token]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    if (password.length < 12) {
-      setError('Choose a password with at least 12 characters.');
-      return;
-    }
-    if (password !== confirm) {
-      setError('Passwords do not match.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await apiFetch('/api/auth/staff/reset', {
-        method: 'POST',
-        body: JSON.stringify({ token, password }),
-      });
-      setDone(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update password.');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <AuthShell
-      title="Reset your password"
-      subtitle="Choose a new password for your staff account."
-    >
-      {loadErr ? (
-        <div className="space-y-4">
-          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2.5">
-            {loadErr}
-          </p>
-          <button type="button" onClick={onDone} className={primaryBtnCls}>
-            Return to sign in
-          </button>
-        </div>
-      ) : done ? (
-        <div className="space-y-4">
-          <div className="flex items-start gap-2.5 text-[14px] text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg px-3.5 py-3">
-            <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
-            <span>Your password has been updated. Return to sign in to continue.</span>
-          </div>
-          <button type="button" onClick={onDone} className={primaryBtnCls}>
-            Go to sign in
-          </button>
-        </div>
-      ) : !info ? (
-        <div className="flex items-center gap-2 text-[14px] text-[#64748B]">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Verifying reset link…</span>
-        </div>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <p className="text-[13px] text-[#475569]">
-            Resetting password for <span className="font-medium text-[#111827]">{info.email}</span>.
-          </p>
-          <div>
-            <label className={labelCls} htmlFor="reset-password">
-              New password (12+ characters)
-            </label>
-            <input
-              id="reset-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls} htmlFor="reset-confirm">
-              Confirm new password
-            </label>
-            <input
-              id="reset-confirm"
-              type="password"
-              required
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          {error && (
-            <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
-              {error}
-            </p>
-          )}
-          <button type="submit" disabled={submitting} className={primaryBtnCls}>
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>Update password</span>
-          </button>
-        </form>
-      )}
-    </AuthShell>
-  );
-}
-
-export function VendorAuthView({
-  onAuthenticated,
-  onBackToStaff,
-}: {
-  onAuthenticated: (account: VendorAccountInfo) => void;
-  onBackToStaff: () => void;
-}) {
-  const [mode, setMode] = useState<'signup' | 'login'>('signup');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    if (mode === 'signup') {
-      if (password.length < 12) {
-        setError('Choose a password with at least 12 characters.');
-        return;
-      }
-      if (password !== confirm) {
-        setError('Passwords do not match.');
-        return;
-      }
-    }
-    setLoading(true);
-    try {
-      const endpoint =
-        mode === 'signup' ? '/api/auth/vendor/signup' : '/api/auth/vendor/login';
-      const payload = mode === 'signup' ? { name, email, password } : { email, password };
-      const res = await apiFetch<{ token: string; vendorAccount: VendorAccountInfo }>(
-        endpoint,
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        },
-      );
-      setAuthToken(res.token);
-      onAuthenticated(res.vendorAccount);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to continue.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <AuthShell
-      title="Vendor registration portal"
-      subtitle="Create a vendor account or sign in to submit and track your private registration."
-      footer={
-        <button
-          type="button"
-          onClick={onBackToStaff}
-          className="text-[#475569] hover:text-[#111827] font-medium cursor-pointer"
-        >
-          Internal team member? Sign in here
-        </button>
-      }
-    >
-      <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg mb-5">
-        <button
-          type="button"
-          onClick={() => {
-            setMode('signup');
-            setError('');
-          }}
-          className={`flex-1 py-1.5 text-[13px] font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-            mode === 'signup'
-              ? 'bg-white text-[#111827] shadow-xs'
-              : 'text-[#64748B] hover:text-[#111827]'
-          }`}
-        >
-          Create account
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setMode('login');
-            setError('');
-          }}
-          className={`flex-1 py-1.5 text-[13px] font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-            mode === 'login'
-              ? 'bg-white text-[#111827] shadow-xs'
-              : 'text-[#64748B] hover:text-[#111827]'
-          }`}
-        >
-          Sign in
+          Sign out
         </button>
       </div>
-
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {mode === 'signup' && (
-          <div>
-            <label className={labelCls} htmlFor="v-name">
-              Contact name
-            </label>
-            <input
-              id="v-name"
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Jane Doe"
-              className={inputCls}
-            />
-          </div>
-        )}
-        <div>
-          <label className={labelCls} htmlFor="v-email">
-            Email address
-          </label>
-          <input
-            id="v-email"
-            type="email"
-            required
-            autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@vendor.com"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className={labelCls} htmlFor="v-password">
-            {mode === 'signup' ? 'Create password (12+ characters)' : 'Password'}
-          </label>
-          <input
-            id="v-password"
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={inputCls}
-          />
-        </div>
-        {mode === 'signup' && (
-          <div>
-            <label className={labelCls} htmlFor="v-confirm">
-              Confirm password
-            </label>
-            <input
-              id="v-confirm"
-              type="password"
-              required
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-        )}
-        {error && (
-          <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
-            {error}
-          </p>
-        )}
-        <button type="submit" disabled={loading} className={primaryBtnCls}>
-          {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>{mode === 'signup' ? 'Create account and continue' : 'Sign in'}</span>
-        </button>
-      </form>
     </AuthShell>
   );
 }

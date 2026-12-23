@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   ClipboardCheck,
   FileSpreadsheet,
@@ -12,14 +13,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { BrandMark } from './components/BrandMark';
+import { auth, formatUserFriendlyError } from './firebase';
 import {
-  FirstRunAdminSetup,
-  InternalLoginView,
-  PasswordResetView,
-  StaffActivationView,
-  VendorAuthView,
-} from './components/AuthViews';
+  fetchDashboardData,
+  loadVendorPortalContext,
+  syncSignedInUser,
+  type WorkspaceUserProfile,
+} from './lib/firestoreStore';
+import { BrandMark } from './components/BrandMark';
+import { AccountInactiveView, GoogleWorkspaceSignInView } from './components/AuthViews';
 import { OverviewView } from './components/OverviewView';
 import { VendorRecordsView } from './components/VendorRecordsView';
 import { InviteVendorsView } from './components/InviteVendorsView';
@@ -27,23 +29,19 @@ import { UsersView } from './components/UsersView';
 import { AuditView } from './components/AuditView';
 import { RulesView } from './components/RulesView';
 import { VendorPortalView } from './components/VendorPortalView';
-import { apiFetch, setAuthToken } from './lib/api';
 import type {
-  DashboardResponse,
   NavSection,
   SafeInternalUser,
   SubmittedVendorView,
-  VendorAccountInfo,
   VendorFormValues,
   VendorPortalInvitation,
+  VendorRecord,
 } from './types';
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
   return {
-    staffInvite: params.get('staff_invite') || '',
-    resetPassword: params.get('reset_password') || '',
-    inviteToken: params.get('invite') || '',
+    inviteId: params.get('invite') || '',
     vendorPortal: params.get('vendor') === '1',
   };
 }
@@ -71,7 +69,7 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   users: {
     title: 'Users & roles',
-    subtitle: 'Manage internal Admin and Approver accounts and access links.',
+    subtitle: 'Manage internal Admin and Approver access across your workspace.',
   },
   audit: {
     title: 'Audit trail',
@@ -85,19 +83,22 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
 
 export default function App() {
   const [params, setParams] = useState(readParams);
-  const [bootLoading, setBootLoading] = useState(true);
-  const [hasActiveAdmin, setHasActiveAdmin] = useState(true);
-  const [internalUser, setInternalUser] = useState<SafeInternalUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [profile, setProfile] = useState<WorkspaceUserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
-  // Vendor portal state (either invite link OR vendor account login)
-  const [vendorAccount, setVendorAccount] = useState<VendorAccountInfo | null>(null);
+  // Vendor portal state
+  const [vendorLoading, setVendorLoading] = useState(false);
   const [vendorInvitation, setVendorInvitation] = useState<VendorPortalInvitation | null>(null);
   const [vendorDraft, setVendorDraft] = useState<{
     updatedAt: string;
     data: Partial<VendorFormValues>;
   } | null>(null);
   const [submittedVendor, setSubmittedVendor] = useState<SubmittedVendorView | null>(null);
-  const [inviteError, setInviteError] = useState('');
+  const [rawSubmittedVendor, setRawSubmittedVendor] = useState<VendorRecord | null>(null);
+  const [vendorError, setVendorError] = useState('');
 
   // Internal navigation state
   const [section, setSection] = useState<NavSection>('overview');
@@ -105,106 +106,100 @@ export default function App() {
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // Listen to Firebase Auth state (single source of truth)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+      setProfileError('');
+      setVendorError('');
+
+      if (!fbUser) {
+        setProfile(null);
+        setVendorInvitation(null);
+        setVendorDraft(null);
+        setSubmittedVendor(null);
+        setRawSubmittedVendor(null);
+        return;
+      }
+
+      setProfileLoading(true);
+      try {
+        const synced = await syncSignedInUser(fbUser);
+        setProfile(synced);
+      } catch (err) {
+        setProfileError(
+          formatUserFriendlyError(err, 'Unable to initialize your workspace profile.'),
+        );
+      } finally {
+        setProfileLoading(false);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const isInternalStaff =
+    profile !== null &&
+    profile.status === 'Active' &&
+    (profile.role === 'Admin' || profile.role === 'Approver');
+
+  const wantsVendorPortal =
+    Boolean(params.inviteId) ||
+    params.vendorPortal ||
+    (profile !== null && profile.status === 'Active' && profile.role === 'Vendor');
+
   async function refreshPendingCount() {
+    if (!isInternalStaff) return;
     try {
-      const res = await apiFetch<DashboardResponse>('/api/dashboard');
+      const res = await fetchDashboardData();
       setPendingCount(res.counts.pending);
     } catch {
-      // ignore if signed out
-    }
-  }
-
-  async function loadVendorSession() {
-    const me = await apiFetch<{
-      kind: 'vendor';
-      vendorAccount: VendorAccountInfo;
-      invitation: VendorPortalInvitation | null;
-      draft: { updatedAt: string; data: Partial<VendorFormValues> } | null;
-      submittedVendor: SubmittedVendorView | null;
-    }>('/api/auth/me');
-    setVendorAccount(me.vendorAccount);
-    setVendorInvitation(me.invitation);
-    setVendorDraft(me.draft);
-    setSubmittedVendor(me.submittedVendor);
-  }
-
-  async function refreshBootstrapStatus() {
-    try {
-      const status = await apiFetch<{ hasActiveAdmin: boolean }>(
-        '/api/bootstrap/status',
-        { cache: 'no-store' },
-      );
-      setHasActiveAdmin(status.hasActiveAdmin);
-    } catch {
-      // ignore transient network errors
+      // ignore background count failure
     }
   }
 
   useEffect(() => {
-    async function init() {
-      try {
-        await refreshBootstrapStatus();
-
-        if (params.inviteToken) {
-          try {
-            const lookup = await apiFetch<{
-              invitation: VendorPortalInvitation;
-              draft: { updatedAt: string; data: Partial<VendorFormValues> } | null;
-              submittedVendor: SubmittedVendorView | null;
-            }>(`/api/invite/lookup?token=${encodeURIComponent(params.inviteToken)}`, {
-              cache: 'no-store',
-            });
-            setVendorInvitation(lookup.invitation);
-            setVendorDraft(lookup.draft);
-            setSubmittedVendor(lookup.submittedVendor);
-          } catch (err) {
-            setInviteError(
-              err instanceof Error ? err.message : 'This invitation link is invalid or expired.',
-            );
-          }
-        }
-      } finally {
-        setBootLoading(false);
-      }
-    }
-    init();
-  }, [params.inviteToken]);
-
-  useEffect(() => {
-    function handleFocus() {
-      if (!internalUser) {
-        refreshBootstrapStatus();
-      }
-    }
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
-    };
-  }, [internalUser]);
-
-  useEffect(() => {
-    if (internalUser) {
+    if (isInternalStaff && !wantsVendorPortal) {
       refreshPendingCount();
     }
-  }, [internalUser]);
+  }, [isInternalStaff, wantsVendorPortal]);
+
+  // Load vendor portal context whenever in vendor portal mode & signed in
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile || profile.status !== 'Active') return;
+    if (!wantsVendorPortal) return;
+
+    let active = true;
+    setVendorLoading(true);
+    setVendorError('');
+    loadVendorPortalContext(firebaseUser, params.inviteId)
+      .then((ctx) => {
+        if (!active) return;
+        setVendorInvitation(ctx.invitation);
+        setVendorDraft(ctx.draft);
+        setSubmittedVendor(ctx.submittedVendor);
+        setRawSubmittedVendor(ctx.rawSubmittedVendor);
+      })
+      .catch((err) => {
+        if (active) {
+          setVendorError(
+            formatUserFriendlyError(err, 'Unable to open your vendor registration.'),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setVendorLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, firebaseUser, profile, wantsVendorPortal, params.inviteId]);
 
   async function handleSignOut() {
-    try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore network error on logout
-    }
-    setAuthToken(null);
-    setInternalUser(null);
-    setVendorAccount(null);
-    setVendorInvitation(null);
-    setVendorDraft(null);
-    setSubmittedVendor(null);
+    await signOut(auth);
     setSelectedVendorId(null);
     setSection('overview');
-    await refreshBootstrapStatus();
   }
 
   function openPublicVendorPortal() {
@@ -212,18 +207,18 @@ export default function App() {
     setParams(readParams());
   }
 
-  function returnToStaffLogin() {
+  function returnToStaffWorkspace() {
     clearQueryParams();
-    setInviteError('');
-    setVendorAccount(null);
+    setVendorError('');
     setVendorInvitation(null);
     setVendorDraft(null);
     setSubmittedVendor(null);
+    setRawSubmittedVendor(null);
     setParams(readParams());
-    refreshBootstrapStatus();
   }
 
-  if (bootLoading) {
+  // 1. Waiting for Firebase Auth & user profile sync
+  if (!authReady || profileLoading) {
     return (
       <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center">
         <div className="flex items-center gap-3 text-[14px] text-[#64748B]">
@@ -234,52 +229,112 @@ export default function App() {
     );
   }
 
-  // 1. One-time staff account activation
-  if (params.staffInvite) {
-    return <StaffActivationView token={params.staffInvite} onDone={returnToStaffLogin} />;
-  }
-
-  // 2. One-time password reset
-  if (params.resetPassword) {
-    return <PasswordResetView token={params.resetPassword} onDone={returnToStaffLogin} />;
-  }
-
-  // 3. Invalid invite link
-  if (params.inviteToken && inviteError) {
+  // 2. Profile sync error
+  if (profileError && firebaseUser) {
     return (
       <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center px-4">
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-8 max-w-md w-full space-y-4 text-center">
           <div className="flex justify-center">
             <BrandMark size={32} />
           </div>
-          <h1 className="text-[18px] font-semibold text-[#111827]">Invitation unavailable</h1>
-          <p className="text-[14px] text-[#64748B]">{inviteError}</p>
-          <button
-            type="button"
-            onClick={returnToStaffLogin}
-            className="h-9 px-4 rounded-lg bg-[#4338CA] text-white text-[13px] font-medium cursor-pointer"
-          >
-            Go to sign in
-          </button>
+          <h1 className="text-[18px] font-semibold text-[#111827]">Unable to load account</h1>
+          <p className="text-[14px] text-[#64748B]">{profileError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="h-9 px-4 rounded-lg bg-[#4338CA] hover:bg-[#3730A3] text-white text-[13px] font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-9 px-4 rounded-lg border border-[#E2E8F0] text-[#475569] text-[13px] font-medium cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  // 4. Direct vendor invitation or authenticated vendor account portal
-  if (vendorInvitation && (params.inviteToken || vendorAccount)) {
+  // 3. Not signed in -> Google Sign-In screen (Staff or Vendor mode)
+  if (!firebaseUser || !profile) {
+    const mode = params.vendorPortal || params.inviteId ? 'vendor' : 'staff';
+    return (
+      <GoogleWorkspaceSignInView
+        mode={mode}
+        inviteId={params.inviteId || undefined}
+        onSwitchMode={mode === 'vendor' ? returnToStaffWorkspace : openPublicVendorPortal}
+      />
+    );
+  }
+
+  // 4. Account deactivated by Admin
+  if (profile.status === 'Inactive') {
+    return <AccountInactiveView email={profile.email} onSignOut={handleSignOut} />;
+  }
+
+  // 5. Vendor Registration Portal (either Vendor role, ?vendor=1, or ?invite=<id>)
+  if (wantsVendorPortal) {
+    if (vendorLoading) {
+      return (
+        <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center">
+          <div className="flex items-center gap-3 text-[14px] text-[#64748B]">
+            <BrandMark size={26} />
+            <span>Loading vendor portal…</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (vendorError || !vendorInvitation) {
+      return (
+        <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center px-4">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-8 max-w-md w-full space-y-4 text-center">
+            <div className="flex justify-center">
+              <BrandMark size={32} />
+            </div>
+            <h1 className="text-[18px] font-semibold text-[#111827]">Invitation unavailable</h1>
+            <p className="text-[14px] text-[#64748B]">
+              {vendorError || 'Unable to load this vendor invitation.'}
+            </p>
+            <div className="flex items-center justify-center gap-3">
+              {isInternalStaff && (
+                <button
+                  type="button"
+                  onClick={returnToStaffWorkspace}
+                  className="h-9 px-4 rounded-lg bg-[#4338CA] text-white text-[13px] font-medium cursor-pointer"
+                >
+                  Back to workspace
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="h-9 px-4 rounded-lg border border-[#E2E8F0] text-[#475569] text-[13px] font-medium cursor-pointer"
+              >
+                Switch Google account
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <VendorPortalView
+        firebaseUser={firebaseUser}
         invitation={vendorInvitation}
         initialDraft={vendorDraft}
         initialSubmittedVendor={submittedVendor}
-        inviteToken={params.inviteToken || null}
-        isAccountSession={Boolean(vendorAccount)}
-        accountName={vendorAccount?.name || vendorInvitation.contactName}
-        onSignOut={() => {
-          handleSignOut();
-          returnToStaffLogin();
-        }}
+        rawSubmittedVendor={rawSubmittedVendor}
+        accountName={profile.name}
+        canReturnToStaff={isInternalStaff}
+        onReturnToStaff={returnToStaffWorkspace}
+        onSignOut={handleSignOut}
         onSubmitted={(vendor) => {
           setSubmittedVendor(vendor);
           setVendorInvitation((prev) =>
@@ -290,43 +345,17 @@ export default function App() {
     );
   }
 
-  // 5. Public vendor portal signup / signin
-  if (params.vendorPortal && !vendorAccount) {
-    return (
-      <VendorAuthView
-        onAuthenticated={async (acct) => {
-          setVendorAccount(acct);
-          await loadVendorSession();
-        }}
-        onBackToStaff={returnToStaffLogin}
-      />
-    );
-  }
+  // 6. Internal Workspace Shell (Admin & Approver)
+  const internalUser: SafeInternalUser = {
+    id: profile.uid,
+    name: profile.name,
+    email: profile.email,
+    role: profile.role === 'Admin' ? 'Admin' : 'Approver',
+    status: profile.status,
+    createdAt: profile.createdAt,
+    lastLogin: profile.lastLogin,
+  };
 
-  // 6. First-run Admin bootstrap (when no active Admin exists)
-  if (!internalUser && !hasActiveAdmin) {
-    return (
-      <FirstRunAdminSetup
-        onAuthenticated={(user) => {
-          setHasActiveAdmin(true);
-          setInternalUser(user);
-        }}
-        onOpenVendorPortal={openPublicVendorPortal}
-      />
-    );
-  }
-
-  // 7. Internal staff sign in
-  if (!internalUser) {
-    return (
-      <InternalLoginView
-        onAuthenticated={(user) => setInternalUser(user)}
-        onOpenVendorPortal={openPublicVendorPortal}
-      />
-    );
-  }
-
-  // 8. Internal Workspace Shell (Admin & Approver)
   const isAdmin = internalUser.role === 'Admin';
   const navItems: Array<{
     id: NavSection;
@@ -496,6 +525,7 @@ export default function App() {
             <VendorRecordsView
               mode="queue"
               isAdmin={isAdmin}
+              currentUser={internalUser}
               selectedVendorId={selectedVendorId}
               onSelectVendor={setSelectedVendorId}
               onOpenInvite={() => navigate('invite')}
@@ -506,6 +536,7 @@ export default function App() {
             <VendorRecordsView
               mode="all"
               isAdmin={isAdmin}
+              currentUser={internalUser}
               selectedVendorId={selectedVendorId}
               onSelectVendor={setSelectedVendorId}
               onOpenInvite={() => navigate('invite')}
@@ -513,11 +544,14 @@ export default function App() {
             />
           )}
           {section === 'invite' && isAdmin && (
-            <InviteVendorsView onOpenVendorPortal={openPublicVendorPortal} />
+            <InviteVendorsView
+              currentUser={internalUser}
+              onOpenVendorPortal={openPublicVendorPortal}
+            />
           )}
           {section === 'users' && isAdmin && <UsersView currentUser={internalUser} />}
           {section === 'audit' && <AuditView />}
-          {section === 'rules' && <RulesView isAdmin={isAdmin} />}
+          {section === 'rules' && <RulesView isAdmin={isAdmin} currentUser={internalUser} />}
         </main>
       </div>
     </div>

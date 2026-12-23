@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { fetchWorkspaceSettings, updateWorkspaceSettings } from '../lib/firestoreStore';
+import { formatUserFriendlyError } from '../firebase';
+import type { SafeInternalUser } from '../types';
 
 interface TestResult {
   strictChecksum: boolean;
@@ -12,10 +15,17 @@ interface TestResult {
   namesMatch: boolean;
 }
 
-export function RulesView({ isAdmin }: { isAdmin: boolean }) {
+export function RulesView({
+  isAdmin,
+  currentUser,
+}: {
+  isAdmin: boolean;
+  currentUser: SafeInternalUser;
+}) {
   const [strictChecksum, setStrictChecksum] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
+  const [error, setError] = useState('');
 
   // Interactive rule tester
   const [companyName, setCompanyName] = useState('Acme Industrial Pvt Ltd');
@@ -27,24 +37,24 @@ export function RulesView({ isAdmin }: { isAdmin: boolean }) {
   const [testing, setTesting] = useState(false);
 
   useEffect(() => {
-    apiFetch<{ strictGstinChecksum: boolean; aiConfigured: boolean }>('/api/bootstrap/status')
-      .then((res) => {
-        setStrictChecksum(res.strictGstinChecksum);
-        setAiConfigured(res.aiConfigured);
-      })
+    fetchWorkspaceSettings()
+      .then((cfg) => setStrictChecksum(cfg.strictGstinChecksum))
+      .catch(() => {});
+    apiFetch<{ aiConfigured: boolean }>('/api/config/status')
+      .then((res) => setAiConfigured(res.aiConfigured))
       .catch(() => {});
   }, []);
 
   async function toggleStrictChecksum() {
     if (!isAdmin) return;
     setSavingRule(true);
+    setError('');
     try {
       const next = !strictChecksum;
-      await apiFetch('/api/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({ strictGstinChecksum: next }),
-      });
+      await updateWorkspaceSettings(next, currentUser);
       setStrictChecksum(next);
+    } catch (err) {
+      setError(formatUserFriendlyError(err, 'Unable to update setting.'));
     } finally {
       setSavingRule(false);
     }
@@ -53,6 +63,7 @@ export function RulesView({ isAdmin }: { isAdmin: boolean }) {
   async function runRuleTest(e: React.FormEvent) {
     e.preventDefault();
     setTesting(true);
+    setError('');
     try {
       const res = await apiFetch<TestResult>('/api/rules/test', {
         method: 'POST',
@@ -66,6 +77,8 @@ export function RulesView({ isAdmin }: { isAdmin: boolean }) {
         }),
       });
       setResult(res);
+    } catch (err) {
+      setError(formatUserFriendlyError(err, 'Unable to run rule check.'));
     } finally {
       setTesting(false);
     }
@@ -95,6 +108,11 @@ export function RulesView({ isAdmin }: { isAdmin: boolean }) {
           <h2 className="text-[16px] font-semibold text-[#111827]">
             Validation rules & configuration
           </h2>
+          {error && (
+            <p className="text-[13px] text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-3 py-2">
+              {error}
+            </p>
+          )}
           <div className="flex items-start justify-between gap-4 py-3 border-y border-[#F1F5F9]">
             <div>
               <div className="text-[14px] font-medium text-[#111827]">
@@ -132,7 +150,7 @@ export function RulesView({ isAdmin }: { isAdmin: boolean }) {
               <span className="font-medium text-[#111827]">Risk routing:</span> Low risk is approved automatically. Medium risk (missing doc, duplicate GSTIN, document mismatch, strict checksum failure) routes to Pending review. High risk (invalid GSTIN/PAN/IFSC, PAN/GSTIN mismatch, bank account name mismatch) is rejected automatically with an Approver update option.
             </p>
             <p>
-              <span className="font-medium text-[#111827]">Account security:</span> Staff and vendor passwords use salted PBKDF2-SHA256 hashing; invitations and resets store SHA-256 token hashes; login rate limiting triggers a 5-minute cooldown after 5 failed attempts in 15 minutes.
+              <span className="font-medium text-[#111827]">Shared cloud persistence:</span> Workspace users, vendor records, invitations, internal comments, and audit history are stored in Firebase Firestore with verified Google Sign-In and role-based access rules.
             </p>
           </div>
         </section>

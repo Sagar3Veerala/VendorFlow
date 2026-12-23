@@ -1,0 +1,613 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated workspace user (Admin, Approver, or Vendor) linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Lowercase verified email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Approver", "Vendor"],
+          "description": "Workspace access role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Inactive"],
+          "description": "Account activation status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was last updated."
+        },
+        "lastLogin": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent sign-in."
+        }
+      },
+      "required": ["uid", "name", "email", "role", "status", "createdAt", "updatedAt", "lastLogin"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Admin-authorized role assignment for an internal Admin or Approver email.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic alphanumeric key derived from lowercase work email."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Invited staff member full name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Invited staff member lowercase email."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Approver"],
+          "description": "Pre-assigned internal workspace role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Invited", "Activated", "Revoked"],
+          "description": "Staff invitation lifecycle state."
+        },
+        "invitedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the Admin who created the invite."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was last modified."
+        }
+      },
+      "required": ["emailKey", "name", "email", "role", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Vendor onboarding submission record with compliance checks, risk routing, and document metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Vendor reference ID (e.g. VEN-APEX1001)."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who submitted or seeded the record."
+        },
+        "invitationId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Linked invitation ID if submitted via invitation."
+        },
+        "submittedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO-8601 submission timestamp for SLA tracking."
+        },
+        "resubmittedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO-8601 timestamp of last vendor resubmission, or empty string."
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Registered legal company name."
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Primary vendor contact person."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Lowercase vendor contact email."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Country of registration."
+        },
+        "taxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Tax registration identifier (GSTIN for India)."
+        },
+        "pan": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Indian Permanent Account Number (optional)."
+        },
+        "bankName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Vendor bank name."
+        },
+        "accountName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Bank account holder legal name."
+        },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Bank account number."
+        },
+        "ifsc": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Indian IFSC code (optional)."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Registered business address."
+        },
+        "documents": {
+          "type": "array",
+          "description": "Bounded list (max 5) of uploaded document metadata and AI-extracted identifiers."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Approved", "Pending", "Rejected"],
+          "description": "Onboarding review status."
+        },
+        "risk": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High"],
+          "description": "Computed compliance risk tier."
+        },
+        "findings": {
+          "type": "array",
+          "description": "Bounded list (max 30) of automated validation findings."
+        },
+        "decisionReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Summary reason for current routing or decision."
+        },
+        "reviewer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Assigned review role (Automated or Approver)."
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional note recorded by internal reviewer."
+        },
+        "decidedBy": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Actor who recorded the approval or rejection."
+        },
+        "decidedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when decision was recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "invitationId",
+        "submittedAt",
+        "resubmittedAt",
+        "companyName",
+        "contactName",
+        "email",
+        "country",
+        "taxId",
+        "pan",
+        "bankName",
+        "accountName",
+        "accountNumber",
+        "ifsc",
+        "address",
+        "documents",
+        "status",
+        "risk",
+        "findings",
+        "decisionReason",
+        "reviewer",
+        "reviewNote",
+        "decidedBy",
+        "decidedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VendorComment": {
+      "title": "VendorComment",
+      "description": "Internal-only comment attached to a vendor record; strictly invisible to vendors.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Comment document ID."
+        },
+        "vendorId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent vendor document ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the staff author."
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Formatted author name and role."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Internal note text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "vendorId", "authorUid", "author", "body", "createdAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Vendor onboarding invitation or update request link record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Invitation reference ID."
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Invited vendor company name (may be empty for self-registration)."
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Invited contact person name."
+        },
+        "contactEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Lowercase email address authorized to use this invitation."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the vendor user once claimed, or empty string."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Invited", "Submitted", "Action requested", "Revoked"],
+          "description": "Current invitation state."
+        },
+        "vendorId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Linked vendor record ID once submitted, or empty string."
+        },
+        "requestType": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Requested update scope when status is Action requested."
+        },
+        "requestNote": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Message to vendor explaining requested corrections."
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO-8601 expiration timestamp."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "companyName",
+        "contactName",
+        "contactEmail",
+        "ownerUid",
+        "status",
+        "vendorId",
+        "requestType",
+        "requestNote",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VendorDraft": {
+      "title": "VendorDraft",
+      "description": "Private in-progress registration draft saved by an authenticated vendor user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owning vendor Firebase Auth UID."
+        },
+        "invitationId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Linked invitation ID if applicable."
+        },
+        "companyName": { "type": "string", "maxLength": 200 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "taxId": { "type": "string", "maxLength": 64 },
+        "pan": { "type": "string", "maxLength": 32 },
+        "bankName": { "type": "string", "maxLength": 160 },
+        "accountName": { "type": "string", "maxLength": 200 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "ifsc": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 600 },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last draft save."
+        }
+      },
+      "required": [
+        "uid",
+        "invitationId",
+        "companyName",
+        "contactName",
+        "country",
+        "taxId",
+        "pan",
+        "bankName",
+        "accountName",
+        "accountNumber",
+        "ifsc",
+        "address",
+        "updatedAt"
+      ]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Immutable compliance and governance audit log entry.",
+      "type": "object",
+      "properties": {
+        "vendorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Related vendor, invitation, or user reference ID."
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who triggered the event."
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Readable actor email or display name."
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short action label."
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Human-readable audit event details."
+        },
+        "eventTime": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO display timestamp."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp enforced on creation."
+        }
+      },
+      "required": ["vendorId", "actorUid", "actor", "action", "details", "eventTime", "timestamp"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Global workspace compliance configuration and one-time demo seed sentinel.",
+      "type": "object",
+      "properties": {
+        "strictGstinChecksum": {
+          "type": "boolean",
+          "description": "Whether strict Indian GSTIN mod-36 check-digit enforcement is enabled."
+        },
+        "demoSeeded": {
+          "type": "boolean",
+          "description": "Sentinel flag ensuring initial demo scenarios are seeded at most once."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the Admin who updated settings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of settings update."
+        }
+      },
+      "required": ["strictGstinChecksum", "demoSeeded", "updatedByUid", "updatedAt"]
+    },
+    "TaxIdIndex": {
+      "title": "TaxIdIndex",
+      "description": "PII-free tax ID uniqueness lookup entry allowing duplicate detection without exposing vendor records.",
+      "type": "object",
+      "properties": {
+        "vendorId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Vendor reference ID registered with this tax ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner who created this entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["vendorId", "ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and active workspace roles keyed by Firebase Auth UID."
+    },
+    "/staffInvites/{emailKey}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Admin-managed role invitations for internal Admins and Approvers."
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Vendor onboarding submissions and compliance findings."
+    },
+    "/vendors/{vendorId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/VendorComment" },
+      "description": "Internal-only staff comments on a vendor submission."
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Vendor onboarding invitations and update requests."
+    },
+    "/vendorDrafts/{uid}": {
+      "schema": { "$ref": "#/entities/VendorDraft" },
+      "description": "Private registration drafts keyed by vendor Firebase Auth UID."
+    },
+    "/audit/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Immutable append-only audit log for governance and compliance."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Workspace compliance settings document (/settings/config)."
+    },
+    "/taxIdIndex/{taxKey}": {
+      "schema": { "$ref": "#/entities/TaxIdIndex" },
+      "description": "PII-free lookup index for duplicate GSTIN/Tax ID detection."
+    }
+  }
+}
