@@ -14,6 +14,7 @@ import {
   copyToClipboard,
   downloadProtectedFile,
   formatTimestamp,
+  trySendEmail,
 } from '../lib/api';
 import {
   createBulkVendorInvitations,
@@ -52,6 +53,7 @@ export function InviteVendorsView({
   const [copiedPublic, setCopiedPublic] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [emailNotice, setEmailNotice] = useState<{ sent: boolean; text: string } | null>(null);
 
   // Single invite state
   const [companyName, setCompanyName] = useState('');
@@ -88,10 +90,22 @@ export function InviteVendorsView({
   async function handleSingleInvite(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setEmailNotice(null);
     setInviting(true);
     try {
       const created = await createVendorInvitation(companyName, contactName, email, currentUser);
       setLatestInvite(created);
+      const mail = await trySendEmail(
+        created.email,
+        `Vendor registration invitation — ${created.companyName}`,
+        created.emailBody,
+      );
+      setEmailNotice({
+        sent: mail.sent,
+        text: mail.sent
+          ? `Invitation email sent to ${created.email}.`
+          : `Invitation saved. ${mail.note}`,
+      });
       setCompanyName('');
       setContactName('');
       setEmail('');
@@ -139,9 +153,28 @@ export function InviteVendorsView({
   async function handleBulkCreate() {
     setBulkLoading(true);
     setError('');
+    setEmailNotice(null);
     try {
       const created = await createBulkVendorInvitations(previewRows, skipDuplicates, currentUser);
       setBulkCreated(created);
+      let sentCount = 0;
+      for (const item of created) {
+        const mail = await trySendEmail(
+          item.email,
+          `Vendor registration invitation — ${item.companyName}`,
+          item.emailBody,
+        );
+        if (mail.sent) sentCount += 1;
+      }
+      if (created.length > 0) {
+        setEmailNotice({
+          sent: sentCount === created.length,
+          text:
+            sentCount > 0
+              ? `Created ${created.length} invitation(s); emailed ${sentCount}/${created.length}.`
+              : `Created ${created.length} invitation(s). SMTP not configured — copy links below.`,
+        });
+      }
       setPreviewRows([]);
       await loadInvitations();
     } catch (err) {
@@ -153,9 +186,21 @@ export function InviteVendorsView({
 
   async function handleResend(inv: InvitationItem) {
     setError('');
+    setEmailNotice(null);
     try {
       const res = await resendVendorInvitation(inv.id, inv.contactEmail, currentUser);
       setActiveActionLink({ id: inv.id, link: res.link });
+      const mail = await trySendEmail(
+        inv.contactEmail,
+        `Reminder: Vendor registration invitation — ${inv.companyName}`,
+        `Hello ${inv.contactName || 'Vendor'},\n\nHere is your refreshed VendorFlow registration link (expires in 7 days):\n\n${res.link}\n\nRegards,\nProcurement Team`,
+      );
+      setEmailNotice({
+        sent: mail.sent,
+        text: mail.sent
+          ? `Reminder email sent to ${inv.contactEmail}.`
+          : `Link refreshed. ${mail.note}`,
+      });
       await loadInvitations();
     } catch (err) {
       setError(formatUserFriendlyError(err, 'Could not resend invitation.'));
@@ -180,6 +225,17 @@ export function InviteVendorsView({
       {error && (
         <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-4 py-2.5 text-[13px] text-[#BE123C]">
           {error}
+        </div>
+      )}
+      {emailNotice && (
+        <div
+          className={`rounded-lg px-4 py-2.5 text-[13px] border ${
+            emailNotice.sent
+              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+              : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+          }`}
+        >
+          {emailNotice.text}
         </div>
       )}
 

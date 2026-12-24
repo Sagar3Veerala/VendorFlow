@@ -16,6 +16,7 @@ import {
   formatFileSize,
   formatPendingAge,
   formatTimestamp,
+  trySendEmail,
 } from '../lib/api';
 import {
   fetchVendorDetail,
@@ -367,6 +368,7 @@ function VendorDetailPanel({
   const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [emailNotice, setEmailNotice] = useState<{ sent: boolean; text: string } | null>(null);
 
   // Comment state
   const [commentText, setCommentText] = useState('');
@@ -432,8 +434,27 @@ function VendorDetailPanel({
   async function handleDecision(decision: 'Approved' | 'Rejected') {
     setDeciding(true);
     setError('');
+    setEmailNotice(null);
+    const note = decisionNote.trim();
     try {
-      await recordVendorDecision(vendorId, decision, decisionNote.trim(), currentUser);
+      await recordVendorDecision(vendorId, decision, note, currentUser);
+      if (vendor?.email) {
+        const subject =
+          decision === 'Approved'
+            ? `VendorFlow: ${vendor.companyName} registration approved`
+            : `VendorFlow: update on ${vendor.companyName} registration`;
+        const body =
+          decision === 'Approved'
+            ? `Hello ${vendor.contactName || 'Vendor'},\n\nGood news — ${vendor.companyName}'s vendor registration (${vendor.id}) has been approved.${note ? `\n\nNote: ${note}` : ''}\n\nRegards,\nProcurement Team`
+            : `Hello ${vendor.contactName || 'Vendor'},\n\nYour vendor registration for ${vendor.companyName} (${vendor.id}) was not approved at this time.${note ? `\n\nReason: ${note}` : ''}\n\nPlease contact the procurement team for next steps.\n\nRegards,\nProcurement Team`;
+        const mail = await trySendEmail(vendor.email, subject, body);
+        setEmailNotice({
+          sent: mail.sent,
+          text: mail.sent
+            ? `Decision email sent to ${vendor.email}.`
+            : `Decision saved. ${mail.note}`,
+        });
+      }
       setDecisionNote('');
       await loadDetail();
       onUpdated();
@@ -449,6 +470,7 @@ function VendorDetailPanel({
     if (!vendor || !linkedInviteId) return;
     setSendingUpdate(true);
     setError('');
+    setEmailNotice(null);
     try {
       const res = await requestVendorUpdate(
         vendorId,
@@ -459,6 +481,17 @@ function VendorDetailPanel({
         currentUser,
       );
       setGeneratedLink(res.link);
+      const mail = await trySendEmail(
+        vendor.email,
+        `VendorFlow: update requested for ${vendor.companyName}`,
+        `Hello ${vendor.contactName || 'Vendor'},\n\nUpdate requested: ${requestType}\n\n${requestMessage.trim()}\n\nOpen your secure VendorFlow update link (valid for 7 days):\n${res.link}\n\nRegards,\nProcurement Team`,
+      );
+      setEmailNotice({
+        sent: mail.sent,
+        text: mail.sent
+          ? `Update-request email sent to ${vendor.email}.`
+          : `Update link created. ${mail.note}`,
+      });
       await loadDetail();
       onUpdated();
     } catch (err) {
@@ -572,6 +605,17 @@ function VendorDetailPanel({
       {error && (
         <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-lg px-4 py-2.5 text-[13px] text-[#BE123C]">
           {error}
+        </div>
+      )}
+      {emailNotice && (
+        <div
+          className={`rounded-lg px-4 py-2.5 text-[13px] border ${
+            emailNotice.sent
+              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+              : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+          }`}
+        >
+          {emailNotice.text}
         </div>
       )}
 

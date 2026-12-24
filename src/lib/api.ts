@@ -120,6 +120,24 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+export async function trySendEmail(
+  to: string,
+  subject: string,
+  body: string,
+): Promise<{ sent: boolean; note: string }> {
+  try {
+    return await apiFetch<{ sent: boolean; note: string }>('/api/email/send', {
+      method: 'POST',
+      body: JSON.stringify({ to, subject, body }),
+    });
+  } catch (err) {
+    return {
+      sent: false,
+      note: err instanceof Error ? err.message : 'Email delivery unavailable.',
+    };
+  }
+}
+
 export const COUNTRY_OPTIONS = [
   'India',
   'United States',
