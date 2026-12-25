@@ -380,28 +380,11 @@ function readSheetRows(buffer: Buffer): Array<Record<string, string>> {
 }
 
 export async function buildInvitationTemplate(): Promise<Buffer> {
-  return buildXlsxBuffer('Vendor Invitations', [
-    INVITE_COLUMNS,
-    ['Acme Industrial Supplies Pvt Ltd', 'Rahul Sharma', 'rahul@acme.example'],
-  ]);
+  return buildXlsxBuffer('Vendor Invitations', [INVITE_COLUMNS]);
 }
 
 export async function buildRegistrationTemplate(): Promise<Buffer> {
-  return buildXlsxBuffer('Vendor Registration', [
-    REGISTRATION_COLUMNS,
-    [
-      'Acme Industrial Supplies Pvt Ltd',
-      'Rahul Sharma',
-      'India',
-      '29ABCDE1234F1Z5',
-      'ABCDE1234F',
-      'HDFC Bank',
-      'Acme Industrial Supplies Pvt Ltd',
-      '50100123456789',
-      'HDFC0001234',
-      '10 Demo Industrial Road, Bengaluru, Karnataka, 560001',
-    ],
-  ]);
+  return buildXlsxBuffer('Vendor Registration', [REGISTRATION_COLUMNS]);
 }
 
 export async function parseInvitationWorkbook(buffer: Buffer): Promise<Array<{

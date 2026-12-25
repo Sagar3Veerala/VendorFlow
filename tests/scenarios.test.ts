@@ -155,16 +155,12 @@ test('security helpers: password hashing, token hashing, path traversal, and log
   assert.equal(checkLoginLockout(state, 'internal', 'user@example.com'), 0);
 });
 
-test('Excel invitation and registration template round-trips', async () => {
+test('Excel invitation and registration templates download blank (headers only)', async () => {
   const inviteBuf = await buildInvitationTemplate();
-  const parsedInvites = await parseInvitationWorkbook(inviteBuf);
-  assert.ok(parsedInvites.length >= 1);
-  assert.ok(parsedInvites[0].email.includes('@'));
+  await assert.rejects(() => parseInvitationWorkbook(inviteBuf));
 
   const regBuf = await buildRegistrationTemplate();
-  const parsedReg = await parseRegistrationPrefill(regBuf);
-  assert.equal(parsedReg.companyName, 'Acme Industrial Supplies Pvt Ltd');
-  assert.equal(parsedReg.taxId, '29ABCDE1234F1Z5');
+  await assert.rejects(() => parseRegistrationPrefill(regBuf));
 });
 
 test('SMTP helper falls back cleanly when unconfigured', async () => {
