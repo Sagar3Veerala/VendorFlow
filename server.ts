@@ -181,7 +181,6 @@ async function startServer() {
                     filename: file.originalname,
                     extractedBy: 'pdf-fallback' as const,
                     ...offline,
-                    summary: `${offline.summary} (Gemini was slow/unavailable, used instant offline PDF parser.)`,
                   };
                 }
                 throw err;

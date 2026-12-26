@@ -145,11 +145,11 @@ export function extractIdentifiersFromText(text: string): ExtractedDocumentResul
     address,
     confidence,
     summary: foundKeys.length
-      ? `Text extracted offline from PDF (${foundKeys.join(', ')}).`
+      ? `Details extracted from PDF (${foundKeys.join(', ')}). Please review before submitting.`
       : 'No readable text found in PDF.',
     flags: foundKeys.length
-      ? ['Extracted using offline PDF text parser (verify values before submitting).']
-      : ['Scanned images and image-only PDFs require GEMINI_API_KEY or manual review.'],
+      ? []
+      : ['Scanned images and image-only PDFs may require manual entry or clearer uploads.'],
   };
 }
 
