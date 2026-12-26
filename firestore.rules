@@ -129,28 +129,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidVendorDoc(d) {
+      return d is map
+        && d.keys().hasOnly(['id', 'category', 'type', 'filename', 'mimeType', 'size', 'storedAs', 'readNote', 'extractedBy', 'identifiers', 'confidence', 'flags'])
+        && d.id is string && d.id.size() > 0 && d.id.size() <= 64
+        && d.category in ['gst', 'bank', 'company']
+        && d.type is string && d.type.size() > 0 && d.type.size() <= 120
+        && d.filename is string && d.filename.size() > 0 && d.filename.size() <= 200
+        && d.mimeType is string && d.mimeType.size() > 0 && d.mimeType.size() <= 120
+        && d['size'] is number && d['size'] >= 0 && d['size'] <= 10485760
+        && d.readNote is string && d.readNote.size() <= 500
+        && d.extractedBy in ['gemini', 'pdf-fallback', 'none']
+        && d.identifiers is map;
+    }
+
     function isValidVendorDocs(docs) {
       return docs is list
         && docs.size() <= 5
-        && (
-          docs.size() == 0
-          || (
-            docs[0] is map
-            && docs[0].keys().hasAll(['id', 'category', 'type', 'filename', 'mimeType', 'size', 'readNote', 'extractedBy', 'identifiers'])
-            && docs[0].keys().hasOnly(['id', 'category', 'type', 'filename', 'mimeType', 'size', 'storedAs', 'readNote', 'extractedBy', 'identifiers', 'confidence', 'flags'])
-            && isValidString(docs[0]['id'], 1, 64)
-            && docs[0]['category'] in ['gst', 'bank', 'company']
-            && isValidString(docs[0]['type'], 1, 120)
-            && isValidString(docs[0]['filename'], 1, 200)
-            && isValidString(docs[0]['mimeType'], 1, 120)
-            && (docs[0]['size'] is int || docs[0]['size'] is float)
-            && docs[0]['size'] >= 0
-            && docs[0]['size'] <= 10485760
-            && isValidString(docs[0]['readNote'], 0, 500)
-            && docs[0]['extractedBy'] in ['gemini', 'pdf-fallback', 'none']
-            && docs[0]['identifiers'] is map
-          )
-        );
+        && (docs.size() == 0 || isValidVendorDoc(docs[0]));
     }
 
     function isValidVendorFindings(findings) {
@@ -160,24 +156,51 @@ service cloud.firestore {
           findings.size() == 0
           || (
             findings[0] is map
-            && findings[0].keys().hasAll(['check', 'finding', 'severity'])
+            && findings[0].size() == 3
             && findings[0].keys().hasOnly(['check', 'finding', 'severity'])
-            && isValidString(findings[0]['check'], 1, 160)
-            && isValidString(findings[0]['finding'], 1, 500)
+            && findings[0]['check'] is string && findings[0]['check'].size() > 0 && findings[0]['check'].size() <= 160
+            && findings[0]['finding'] is string && findings[0]['finding'].size() > 0 && findings[0]['finding'].size() <= 500
             && findings[0]['severity'] in ['High', 'Medium', 'Low']
           )
         );
     }
 
+    function isValidVendorIdentity(data) {
+      return isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.invitationId is string && data.invitationId.size() <= 64
+        && data.submittedAt is string && data.submittedAt.size() > 0 && data.submittedAt.size() <= 40
+        && data.resubmittedAt is string && data.resubmittedAt.size() <= 40
+        && data.companyName is string && data.companyName.size() > 0 && data.companyName.size() <= 200
+        && data.contactName is string && data.contactName.size() > 0 && data.contactName.size() <= 120
+        && isValidEmailStr(data.email)
+        && data.country is string && data.country.size() > 0 && data.country.size() <= 80;
+    }
+
+    function isValidVendorFinance(data) {
+      return data.taxId is string && data.taxId.size() > 0 && data.taxId.size() <= 64
+        && data.pan is string && data.pan.size() <= 32
+        && data.bankName is string && data.bankName.size() > 0 && data.bankName.size() <= 160
+        && data.accountName is string && data.accountName.size() > 0 && data.accountName.size() <= 200
+        && data.accountNumber is string && data.accountNumber.size() > 0 && data.accountNumber.size() <= 64
+        && data.ifsc is string && data.ifsc.size() <= 32
+        && data.address is string && data.address.size() > 0 && data.address.size() <= 600;
+    }
+
+    function isValidVendorReview(data) {
+      return data.status in ['Approved', 'Pending', 'Rejected']
+        && data.risk in ['Low', 'Medium', 'High']
+        && data.decisionReason is string && data.decisionReason.size() > 0 && data.decisionReason.size() <= 500
+        && data.reviewer is string && data.reviewer.size() > 0 && data.reviewer.size() <= 80
+        && data.reviewNote is string && data.reviewNote.size() <= 1000
+        && data.decidedBy is string && data.decidedBy.size() <= 160
+        && data.decidedAt is string && data.decidedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidVendor(data) {
-      return data.keys().hasAll([
-          'id', 'ownerUid', 'invitationId', 'submittedAt', 'resubmittedAt',
-          'companyName', 'contactName', 'email', 'country', 'taxId', 'pan',
-          'bankName', 'accountName', 'accountNumber', 'ifsc', 'address',
-          'documents', 'status', 'risk', 'findings', 'decisionReason',
-          'reviewer', 'reviewNote', 'decidedBy', 'decidedAt',
-          'createdAt', 'updatedAt'
-        ])
+      return data.size() == 27
         && data.keys().hasOnly([
           'id', 'ownerUid', 'invitationId', 'submittedAt', 'resubmittedAt',
           'companyName', 'contactName', 'email', 'country', 'taxId', 'pan',
@@ -186,37 +209,15 @@ service cloud.firestore {
           'reviewer', 'reviewNote', 'decidedBy', 'decidedAt',
           'createdAt', 'updatedAt'
         ])
-        && isValidId(data.id)
-        && isValidId(data.ownerUid)
-        && isValidString(data.invitationId, 0, 64)
-        && isValidString(data.submittedAt, 1, 40)
-        && isValidString(data.resubmittedAt, 0, 40)
-        && isValidString(data.companyName, 1, 200)
-        && isValidString(data.contactName, 1, 120)
-        && isValidEmailStr(data.email)
-        && isValidString(data.country, 1, 80)
-        && isValidString(data.taxId, 1, 64)
-        && isValidString(data.pan, 0, 32)
-        && isValidString(data.bankName, 1, 160)
-        && isValidString(data.accountName, 1, 200)
-        && isValidString(data.accountNumber, 1, 64)
-        && isValidString(data.ifsc, 0, 32)
-        && isValidString(data.address, 1, 600)
+        && isValidVendorIdentity(data)
+        && isValidVendorFinance(data)
         && isValidVendorDocs(data.documents)
-        && data.status in ['Approved', 'Pending', 'Rejected']
-        && data.risk in ['Low', 'Medium', 'High']
         && isValidVendorFindings(data.findings)
-        && isValidString(data.decisionReason, 1, 500)
-        && isValidString(data.reviewer, 1, 80)
-        && isValidString(data.reviewNote, 0, 1000)
-        && isValidString(data.decidedBy, 0, 160)
-        && isValidString(data.decidedAt, 0, 40)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && isValidVendorReview(data);
     }
 
     function isValidVendorComment(data) {
-      return data.keys().hasAll(['id', 'vendorId', 'authorUid', 'author', 'body', 'createdAt'])
+      return data.size() == 6
         && data.keys().hasOnly(['id', 'vendorId', 'authorUid', 'author', 'body', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.vendorId)
@@ -228,26 +229,22 @@ service cloud.firestore {
     }
 
     function isValidInvitation(data) {
-      return data.keys().hasAll([
-          'id', 'companyName', 'contactName', 'contactEmail', 'ownerUid',
-          'status', 'vendorId', 'requestType', 'requestNote', 'expiresAt',
-          'createdAt', 'updatedAt'
-        ])
+      return data.size() == 12
         && data.keys().hasOnly([
           'id', 'companyName', 'contactName', 'contactEmail', 'ownerUid',
           'status', 'vendorId', 'requestType', 'requestNote', 'expiresAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
-        && isValidString(data.companyName, 0, 200)
-        && isValidString(data.contactName, 0, 120)
+        && data.companyName is string && data.companyName.size() <= 200
+        && data.contactName is string && data.contactName.size() <= 120
         && isValidEmailStr(data.contactEmail)
-        && isValidString(data.ownerUid, 0, 128)
+        && data.ownerUid is string && data.ownerUid.size() <= 128
         && data.status in ['Invited', 'Submitted', 'Action requested', 'Revoked']
-        && isValidString(data.vendorId, 0, 64)
-        && isValidString(data.requestType, 0, 120)
-        && isValidString(data.requestNote, 0, 2000)
-        && isValidString(data.expiresAt, 1, 40)
+        && data.vendorId is string && data.vendorId.size() <= 64
+        && data.requestType is string && data.requestType.size() <= 120
+        && data.requestNote is string && data.requestNote.size() <= 2000
+        && data.expiresAt is string && data.expiresAt.size() > 0 && data.expiresAt.size() <= 40
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -680,7 +677,7 @@ service cloud.firestore {
     // 7. /settings/{settingId} — Workspace config (/settings/config)
     // =========================================================================
     match /settings/{settingId} {
-      allow get: if isVerified() && settingId == 'config';
+      allow get: if isSignedInWithEmail() && settingId == 'config';
       allow list: if false;
 
       allow create: if isVerified()
