@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -89,6 +89,7 @@ export function VendorPortalView({
   const [gstFile, setGstFile] = useState<File | null>(null);
   const [bankFile, setBankFile] = useState<File | null>(null);
   const [companyFile, setCompanyFile] = useState<File | null>(null);
+  const extractedCacheRef = useRef<Map<string, ExtractedDocItem>>(new Map());
 
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(initialDraft?.updatedAt ?? null);
   const [savingDraft, setSavingDraft] = useState(false);
@@ -166,6 +167,12 @@ export function VendorPortalView({
         body,
       });
       setAiResults(res.results);
+      // Cache extracted results by filename so Submit never re-runs extraction on the same files.
+      for (const item of res.results) {
+        if (item.filename) {
+          extractedCacheRef.current.set(item.filename.toLowerCase(), item);
+        }
+      }
     } catch (err) {
       setAiError(formatUserFriendlyError(err, 'Document extraction failed.'));
     } finally {
@@ -201,43 +208,57 @@ export function VendorPortalView({
         { key: 'gst', label: 'GST registration certificate', file: gstFile },
         { key: 'bank', label: 'Bank proof', file: bankFile },
         { key: 'company', label: 'Company registration certificate', file: companyFile },
-      ];
+      ].filter((s) => Boolean(s.file));
 
-      const uploadedDocs: VendorDocument[] = [];
-      for (const slot of slots) {
-        if (!slot.file) continue;
-        let identifiers: Record<string, string | undefined> = {};
-        let confidence: Record<string, 'high' | 'medium' | 'low'> | undefined;
-        let flags: string[] | undefined;
-        let readNote = 'Document verified and metadata recorded.';
-        let extractedBy: 'gemini' | 'none' = 'none';
-
+      // Extract only files not already cached from "Extract from documents", in ONE parallel request.
+      const uncached = slots.filter(
+        (s) => s.file && !extractedCacheRef.current.has(s.file.name.toLowerCase()),
+      );
+      if (uncached.length > 0) {
         try {
           const fd = new FormData();
-          fd.append('files', slot.file);
+          for (const slot of uncached) {
+            if (slot.file) fd.append('files', slot.file);
+          }
           const extractedRes = await apiFetch<{ results: ExtractedDocItem[] }>('/api/ai/extract', {
             method: 'POST',
             body: fd,
           });
-          const item = extractedRes.results?.[0];
-          if (item) {
-            identifiers = {
-              companyName: item.companyName,
-              taxId: item.taxId,
-              pan: item.pan,
-              bankName: item.bankName,
-              accountName: item.accountName,
-              accountNumber: item.accountNumber,
-              ifsc: item.ifsc,
-              address: item.address,
-            };
-            confidence = item.confidence;
-            flags = item.flags;
-            readNote = item.summary || readNote;
-            extractedBy = 'gemini';
+          for (const item of extractedRes.results || []) {
+            if (item.filename) {
+              extractedCacheRef.current.set(item.filename.toLowerCase(), item);
+            }
           }
-        } catch (extractErr) {
-          readNote = `Uploaded safely; AI extraction unavailable (${extractErr instanceof Error ? extractErr.message : 'error'}). Routed for manual review.`;
+        } catch {
+          // Proceed cleanly with form submission; missing metadata routes for review.
+        }
+      }
+
+      const uploadedDocs: VendorDocument[] = [];
+      for (const slot of slots) {
+        if (!slot.file) continue;
+        const item = extractedCacheRef.current.get(slot.file.name.toLowerCase());
+        let identifiers: Record<string, string | undefined> = {};
+        let confidence: Record<string, 'high' | 'medium' | 'low'> | undefined;
+        let flags: string[] | undefined;
+        let readNote = 'Document uploaded and metadata recorded.';
+        let extractedBy: 'gemini' | 'none' = 'none';
+
+        if (item) {
+          identifiers = {
+            companyName: item.companyName,
+            taxId: item.taxId,
+            pan: item.pan,
+            bankName: item.bankName,
+            accountName: item.accountName,
+            accountNumber: item.accountNumber,
+            ifsc: item.ifsc,
+            address: item.address,
+          };
+          confidence = item.confidence;
+          flags = item.flags;
+          readNote = item.summary || readNote;
+          extractedBy = 'gemini';
         }
 
         uploadedDocs.push({

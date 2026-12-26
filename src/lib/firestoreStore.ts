@@ -1664,7 +1664,7 @@ export async function submitVendorRegistration(
     });
   }
 
-  // Atomically sync invitation state to Submitted
+  // Atomically sync vendor + invitation (required by firestore.rules getAfter cross-check).
   batch.update(doc(db, 'invitations', invitation.id), {
     ownerUid: uid,
     companyName: cleanForm.companyName,
@@ -1676,34 +1676,46 @@ export async function submitVendorRegistration(
     updatedAt: serverTimestamp(),
   });
 
-  // Immutable audit entry
-  batch.set(doc(db, 'audit', makeShortId('AUD')), {
-    vendorId,
-    actorUid: uid,
-    actor: email,
-    action: isUpdate ? 'Registration updated' : 'Submission processed',
-    details: `${verdict.status} · ${verdict.risk} risk · Assigned to ${reviewer}.`,
-    eventTime: nowIso,
-    timestamp: serverTimestamp(),
-  });
-
-  // Register tax ID in PII-free duplicate index if not already indexed
-  if (taxKey && !taxIndexExists) {
-    batch.set(doc(db, 'taxIdIndex', taxKey), {
-      vendorId,
-      ownerUid: uid,
-      createdAt: serverTimestamp(),
-    });
-  }
-
-  if (hasDraft) {
-    batch.delete(doc(db, 'vendorDrafts', uid));
-  }
-
   try {
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, isUpdate ? OperationType.UPDATE : OperationType.CREATE, `vendors/${vendorId}`);
+  }
+
+  // Secondary writes run outside the vendor/invitation batch so a non-critical rule edge case
+  // can never block a vendor from submitting their registration.
+  try {
+    await setDoc(doc(db, 'audit', makeShortId('AUD')), {
+      vendorId,
+      actorUid: uid,
+      actor: email,
+      action: isUpdate ? 'Registration updated' : 'Submission processed',
+      details: `${verdict.status} · ${verdict.risk} risk · Assigned to ${reviewer}.`,
+      eventTime: nowIso,
+      timestamp: serverTimestamp(),
+    });
+  } catch (audErr) {
+    console.warn('Non-fatal audit write skipped on vendor submit:', audErr);
+  }
+
+  if (taxKey && !taxIndexExists) {
+    try {
+      await setDoc(doc(db, 'taxIdIndex', taxKey), {
+        vendorId,
+        ownerUid: uid,
+        createdAt: serverTimestamp(),
+      });
+    } catch (taxErr) {
+      console.warn('Non-fatal taxIdIndex write skipped on vendor submit:', taxErr);
+    }
+  }
+
+  if (hasDraft) {
+    try {
+      await deleteDoc(doc(db, 'vendorDrafts', uid));
+    } catch (draftErr) {
+      console.warn('Non-fatal draft cleanup skipped on vendor submit:', draftErr);
+    }
   }
 
   const record: VendorRecord = {
