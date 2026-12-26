@@ -730,30 +730,31 @@ export async function recordVendorDecision(
 ): Promise<void> {
   const actor = formatActor(actorUser);
   const nowIso = new Date().toISOString();
-  const batch = writeBatch(db);
-
-  batch.update(doc(db, 'vendors', vendorId), {
-    status: decision,
-    reviewNote: note.trim().slice(0, 1000),
-    decidedBy: actor.slice(0, 160),
-    decidedAt: nowIso,
-    updatedAt: serverTimestamp(),
-  });
-
-  batch.set(doc(db, 'audit', makeShortId('AUD')), {
-    vendorId,
-    actorUid: actorUser.id,
-    actor,
-    action: decision === 'Approved' ? 'Approved vendor' : 'Rejected vendor',
-    details: (note.trim() || `${decision} by reviewer.`).slice(0, 1000),
-    eventTime: nowIso,
-    timestamp: serverTimestamp(),
-  });
 
   try {
-    await batch.commit();
+    await updateDoc(doc(db, 'vendors', vendorId), {
+      status: decision,
+      reviewNote: note.trim().slice(0, 1000),
+      decidedBy: actor.slice(0, 160),
+      decidedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `vendors/${vendorId}`);
+  }
+
+  try {
+    await setDoc(doc(db, 'audit', makeShortId('AUD')), {
+      vendorId,
+      actorUid: actorUser.id,
+      actor,
+      action: decision === 'Approved' ? 'Approved vendor' : 'Rejected vendor',
+      details: (note.trim() || `${decision} by reviewer.`).slice(0, 1000),
+      eventTime: nowIso,
+      timestamp: serverTimestamp(),
+    });
+  } catch (audErr) {
+    console.warn('Non-fatal audit write skipped on vendor decision:', audErr);
   }
 }
 
