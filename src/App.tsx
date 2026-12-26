@@ -125,9 +125,28 @@ export default function App() {
 
       setProfileLoading(true);
       try {
+        await fbUser.getIdToken();
         const synced = await syncSignedInUser(fbUser);
         setProfile(synced);
       } catch (err) {
+        // Right after createUserWithEmailAndPassword, Firestore can briefly see an unpropagated token.
+        // Wait briefly, force-refresh the ID token, and retry once automatically.
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          try {
+            await new Promise((r) => setTimeout(r, 700));
+            await fbUser.getIdToken(true);
+            const syncedRetry = await syncSignedInUser(fbUser);
+            setProfile(syncedRetry);
+            setProfileError('');
+            return;
+          } catch (retryErr) {
+            setProfileError(
+              formatUserFriendlyError(retryErr, 'Unable to initialize your workspace profile.'),
+            );
+            return;
+          }
+        }
         setProfileError(
           formatUserFriendlyError(err, 'Unable to initialize your workspace profile.'),
         );
