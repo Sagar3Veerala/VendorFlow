@@ -104,7 +104,7 @@ function sanitizeDocForFirestore(docItem: VendorDocument): Record<string, unknow
     mimeType: (docItem.mimeType || 'application/octet-stream').slice(0, 120),
     size: Math.floor(Math.min(Math.max(0, Number(docItem.size) || 0), 10485760)),
     readNote: (docItem.readNote || '').slice(0, 500),
-    extractedBy: docItem.extractedBy,
+    extractedBy: docItem.extractedBy === 'gemini' ? 'gemini' : 'none',
     identifiers: cleanIds,
   };
   if (typeof docItem.storedAs === 'string' && docItem.storedAs.trim()) {

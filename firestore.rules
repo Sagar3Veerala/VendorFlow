@@ -122,7 +122,7 @@ service cloud.firestore {
             && docs[0]['size'] >= 0
             && docs[0]['size'] <= 10485760
             && isValidString(docs[0]['readNote'], 0, 500)
-            && docs[0]['extractedBy'] in ['gemini', 'none']
+            && docs[0]['extractedBy'] in ['gemini', 'pdf-fallback', 'none']
             && docs[0]['identifiers'] is map
           )
         );
