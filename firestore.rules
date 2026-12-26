@@ -8,21 +8,21 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Global Hardened Primitives
+    // Helper Functions
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isSignedInWithEmail() {
+    function hasEmail() {
       return isSignedIn()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.size() >= 5;
+        && request.auth.token.email.size() > 0;
     }
 
     function isVerified() {
-      return isSignedInWithEmail()
+      return hasEmail()
         && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true;
     }
@@ -33,18 +33,6 @@ service cloud.firestore {
 
     function existing() {
       return resource.data;
-    }
-
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isValidString(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
-    }
-
-    function isValidEmailStr(val) {
-      return val is string && val.size() >= 5 && val.size() <= 200 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
     }
 
     function myEmail() {
@@ -69,7 +57,12 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrapAdmin()
-        || (isVerified() && hasUserDoc() && currentUserDoc().role == 'Admin' && currentUserDoc().status == 'Active');
+        || (
+          isVerified()
+          && hasUserDoc()
+          && currentUserDoc().role == 'Admin'
+          && currentUserDoc().status == 'Active'
+        );
     }
 
     function isStaff() {
@@ -82,303 +75,62 @@ service cloud.firestore {
         );
     }
 
-    function canSubmitVendorForInviteData(before, after, vendorId) {
-      return (before.ownerUid == request.auth.uid || before.contactEmail.lower() == myEmail())
-        && before.status in ['Invited', 'Action requested']
-        && after.ownerUid == request.auth.uid
-        && after.vendorId == vendorId
-        && after.status == 'Submitted';
+    function hasMatchingStaffInvite(targetRole) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
+        && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.status == 'Invited'
+        && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.email.lower() == myEmail()
+        && targetRole == get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.role;
     }
 
-    function canSubmitVendorForInvite(inviteId, vendorId) {
-      return exists(/databases/$(database)/documents/invitations/$(inviteId))
-        && existsAfter(/databases/$(database)/documents/invitations/$(inviteId))
-        && canSubmitVendorForInviteData(
-          get(/databases/$(database)/documents/invitations/$(inviteId)).data,
-          getAfter(/databases/$(database)/documents/invitations/$(inviteId)).data,
-          vendorId
-        );
-    }
-
-    // =========================================================================
-    // Entity Validation Blueprints (Anti-Update-Gap)
-    // =========================================================================
-    function isValidUser(data) {
-      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'lastLogin'])
-        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'status', 'createdAt', 'updatedAt', 'lastLogin'])
-        && isValidId(data.uid)
-        && isValidString(data.name, 1, 120)
-        && isValidEmailStr(data.email)
-        && data.role in ['Admin', 'Approver', 'Vendor']
-        && data.status in ['Active', 'Inactive']
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp
-        && data.lastLogin is timestamp;
-    }
-
-    function isValidStaffInvite(data) {
-      return data.keys().hasAll(['emailKey', 'name', 'email', 'role', 'status', 'invitedByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['emailKey', 'name', 'email', 'role', 'status', 'invitedByUid', 'createdAt', 'updatedAt'])
-        && isValidId(data.emailKey)
-        && isValidString(data.name, 1, 120)
-        && isValidEmailStr(data.email)
-        && data.role in ['Admin', 'Approver']
-        && data.status in ['Invited', 'Activated', 'Revoked']
-        && isValidId(data.invitedByUid)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidVendorDoc(d) {
-      return d is map
-        && d.keys().hasOnly(['id', 'category', 'type', 'filename', 'mimeType', 'size', 'storedAs', 'readNote', 'extractedBy', 'identifiers', 'confidence', 'flags'])
-        && d.id is string && d.id.size() > 0 && d.id.size() <= 64
-        && d.category in ['gst', 'bank', 'company']
-        && d.type is string && d.type.size() > 0 && d.type.size() <= 120
-        && d.filename is string && d.filename.size() > 0 && d.filename.size() <= 200
-        && d.mimeType is string && d.mimeType.size() > 0 && d.mimeType.size() <= 120
-        && d['size'] is number && d['size'] >= 0 && d['size'] <= 10485760
-        && d.readNote is string && d.readNote.size() <= 500
-        && d.extractedBy in ['gemini', 'pdf-fallback', 'none']
-        && d.identifiers is map;
-    }
-
-    function isValidVendorDocs(docs) {
-      return docs is list
-        && docs.size() <= 5
-        && (docs.size() == 0 || isValidVendorDoc(docs[0]));
-    }
-
-    function isValidVendorFindings(findings) {
-      return findings is list
-        && findings.size() <= 30
+    function isVendorDocOwner(data) {
+      return hasEmail()
         && (
-          findings.size() == 0
-          || (
-            findings[0] is map
-            && findings[0].size() == 3
-            && findings[0].keys().hasOnly(['check', 'finding', 'severity'])
-            && findings[0]['check'] is string && findings[0]['check'].size() > 0 && findings[0]['check'].size() <= 160
-            && findings[0]['finding'] is string && findings[0]['finding'].size() > 0 && findings[0]['finding'].size() <= 500
-            && findings[0]['severity'] in ['High', 'Medium', 'Low']
-          )
+          ('ownerUid' in data && data.ownerUid == request.auth.uid)
+          || ('email' in data && data.email is string && data.email.lower() == myEmail())
         );
     }
 
-    function isValidVendorIdentity(data) {
-      return isValidId(data.id)
-        && isValidId(data.ownerUid)
-        && data.invitationId is string && data.invitationId.size() <= 64
-        && data.submittedAt is string && data.submittedAt.size() > 0 && data.submittedAt.size() <= 40
-        && data.resubmittedAt is string && data.resubmittedAt.size() <= 40
-        && data.companyName is string && data.companyName.size() > 0 && data.companyName.size() <= 200
-        && data.contactName is string && data.contactName.size() > 0 && data.contactName.size() <= 120
-        && isValidEmailStr(data.email)
-        && data.country is string && data.country.size() > 0 && data.country.size() <= 80;
-    }
-
-    function isValidVendorFinance(data) {
-      return data.taxId is string && data.taxId.size() > 0 && data.taxId.size() <= 64
-        && data.pan is string && data.pan.size() <= 32
-        && data.bankName is string && data.bankName.size() > 0 && data.bankName.size() <= 160
-        && data.accountName is string && data.accountName.size() > 0 && data.accountName.size() <= 200
-        && data.accountNumber is string && data.accountNumber.size() > 0 && data.accountNumber.size() <= 64
-        && data.ifsc is string && data.ifsc.size() <= 32
-        && data.address is string && data.address.size() > 0 && data.address.size() <= 600;
-    }
-
-    function isValidVendorReview(data) {
-      return data.status in ['Approved', 'Pending', 'Rejected']
-        && data.risk in ['Low', 'Medium', 'High']
-        && data.decisionReason is string && data.decisionReason.size() > 0 && data.decisionReason.size() <= 500
-        && data.reviewer is string && data.reviewer.size() > 0 && data.reviewer.size() <= 80
-        && data.reviewNote is string && data.reviewNote.size() <= 1000
-        && data.decidedBy is string && data.decidedBy.size() <= 160
-        && data.decidedAt is string && data.decidedAt.size() <= 40
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidVendor(data) {
-      return data.size() == 27
-        && data.keys().hasOnly([
-          'id', 'ownerUid', 'invitationId', 'submittedAt', 'resubmittedAt',
-          'companyName', 'contactName', 'email', 'country', 'taxId', 'pan',
-          'bankName', 'accountName', 'accountNumber', 'ifsc', 'address',
-          'documents', 'status', 'risk', 'findings', 'decisionReason',
-          'reviewer', 'reviewNote', 'decidedBy', 'decidedAt',
-          'createdAt', 'updatedAt'
-        ])
-        && isValidVendorIdentity(data)
-        && isValidVendorFinance(data)
-        && isValidVendorDocs(data.documents)
-        && isValidVendorFindings(data.findings)
-        && isValidVendorReview(data);
-    }
-
-    function isValidVendorComment(data) {
-      return data.size() == 6
-        && data.keys().hasOnly(['id', 'vendorId', 'authorUid', 'author', 'body', 'createdAt'])
-        && isValidId(data.id)
-        && isValidId(data.vendorId)
-        && isValidId(data.authorUid)
-        && data.authorUid == request.auth.uid
-        && isValidString(data.author, 1, 160)
-        && isValidString(data.body, 1, 2000)
-        && data.createdAt is timestamp;
-    }
-
-    function isValidInvitation(data) {
-      return data.size() == 12
-        && data.keys().hasOnly([
-          'id', 'companyName', 'contactName', 'contactEmail', 'ownerUid',
-          'status', 'vendorId', 'requestType', 'requestNote', 'expiresAt',
-          'createdAt', 'updatedAt'
-        ])
-        && isValidId(data.id)
-        && data.companyName is string && data.companyName.size() <= 200
-        && data.contactName is string && data.contactName.size() <= 120
-        && isValidEmailStr(data.contactEmail)
-        && data.ownerUid is string && data.ownerUid.size() <= 128
-        && data.status in ['Invited', 'Submitted', 'Action requested', 'Revoked']
-        && data.vendorId is string && data.vendorId.size() <= 64
-        && data.requestType is string && data.requestType.size() <= 120
-        && data.requestNote is string && data.requestNote.size() <= 2000
-        && data.expiresAt is string && data.expiresAt.size() > 0 && data.expiresAt.size() <= 40
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidVendorDraft(data) {
-      return data.keys().hasAll([
-          'uid', 'invitationId', 'companyName', 'contactName', 'country',
-          'taxId', 'pan', 'bankName', 'accountName', 'accountNumber',
-          'ifsc', 'address', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid', 'invitationId', 'companyName', 'contactName', 'country',
-          'taxId', 'pan', 'bankName', 'accountName', 'accountNumber',
-          'ifsc', 'address', 'updatedAt'
-        ])
-        && isValidId(data.uid)
-        && data.uid == request.auth.uid
-        && isValidString(data.invitationId, 0, 64)
-        && isValidString(data.companyName, 0, 200)
-        && isValidString(data.contactName, 0, 120)
-        && isValidString(data.country, 0, 80)
-        && isValidString(data.taxId, 0, 64)
-        && isValidString(data.pan, 0, 32)
-        && isValidString(data.bankName, 0, 160)
-        && isValidString(data.accountName, 0, 200)
-        && isValidString(data.accountNumber, 0, 64)
-        && isValidString(data.ifsc, 0, 32)
-        && isValidString(data.address, 0, 600)
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAuditEvent(data) {
-      return data.keys().hasAll(['vendorId', 'actorUid', 'actor', 'action', 'details', 'eventTime', 'timestamp'])
-        && data.keys().hasOnly(['vendorId', 'actorUid', 'actor', 'action', 'details', 'eventTime', 'timestamp'])
-        && isValidString(data.vendorId, 1, 128)
-        && isValidId(data.actorUid)
-        && data.actorUid == request.auth.uid
-        && isValidString(data.actor, 1, 200)
-        && isValidString(data.action, 1, 120)
-        && isValidString(data.details, 1, 1000)
-        && isValidString(data.eventTime, 1, 40)
-        && data.timestamp is timestamp;
-    }
-
-    function isValidSettings(data) {
-      return data.keys().hasAll(['strictGstinChecksum', 'demoSeeded', 'updatedByUid', 'updatedAt'])
-        && data.keys().hasOnly(['strictGstinChecksum', 'demoSeeded', 'updatedByUid', 'updatedAt'])
-        && data.strictGstinChecksum is bool
-        && data.demoSeeded is bool
-        && isValidId(data.updatedByUid)
-        && data.updatedByUid == request.auth.uid
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidTaxIdIndex(data) {
-      return data.keys().hasAll(['vendorId', 'ownerUid', 'createdAt'])
-        && data.keys().hasOnly(['vendorId', 'ownerUid', 'createdAt'])
-        && isValidId(data.vendorId)
-        && isValidId(data.ownerUid)
-        && data.createdAt is timestamp;
+    function isInviteOwner(data) {
+      return hasEmail()
+        && (
+          ('ownerUid' in data && data.ownerUid == request.auth.uid)
+          || ('contactEmail' in data && data.contactEmail is string && data.contactEmail.lower() == myEmail())
+        );
     }
 
     // =========================================================================
-    // 1. /users/{uid} — Strict PII isolation + zero self-escalation
+    // 1. /users/{uid}
     // =========================================================================
     match /users/{uid} {
-      allow get: if isValidId(uid)
-        && (
-          (isSignedInWithEmail() && request.auth.uid == uid)
-          || (isVerified() && isAdmin())
-        );
-      allow list: if isVerified() && isAdmin();
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
 
-      allow create: if isSignedInWithEmail()
-        && isValidId(uid)
+      allow create: if isSignedIn()
         && request.auth.uid == uid
-        && isValidUser(incoming())
-        && incoming().uid == uid
-        && incoming().email.lower() == myEmail()
-        && incoming().status == 'Active'
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && incoming().lastLogin == request.time
         && (
           incoming().role == 'Vendor'
           || (isBootstrapAdmin() && incoming().role == 'Admin')
-          || (
-            isVerified()
-            && exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
-            && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.status == 'Invited'
-            && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.email == myEmail()
-            && incoming().role == get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.role
-          )
+          || hasMatchingStaffInvite(incoming().role)
         );
 
-      allow update: if isSignedInWithEmail()
-        && isValidId(uid)
-        && isValidUser(incoming())
-        && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+      allow update: if isSignedIn()
         && (
-          // Action: Owner records login timestamp or display name (never role or status)
-          // Unverified email/password allowed strictly for Vendor role; Staff roles require verified email
-          (
+          isAdmin()
+          || (
             request.auth.uid == uid
-            && (existing().role == 'Vendor' || isVerified())
             && incoming().role == existing().role
             && incoming().status == existing().status
-            && incoming().lastLogin == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'lastLogin', 'updatedAt'])
           )
-          // Action: Verified Admin updates any employee's name, role, or status
-          || (
-            isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt', 'lastLogin'])
-          )
-          // Action: Verified owner upgrades from Vendor to Bootstrap Admin or Admin-invited Staff role
           || (
             isVerified()
             && request.auth.uid == uid
-            && existing().status == 'Active'
-            && incoming().status == 'Active'
-            && incoming().lastLogin == request.time
+            && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'lastLogin', 'updatedAt'])
             && (
               (isBootstrapAdmin() && incoming().role == 'Admin')
-              || (
-                exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
-                && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.status == 'Invited'
-                && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.email == myEmail()
-                && incoming().role == get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.role
-              )
+              || hasMatchingStaffInvite(incoming().role)
             )
           )
         );
@@ -387,341 +139,126 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 2. /staffInvites/{emailKey} — Admin-managed internal role grants
+    // 2. /staffInvites/{emailKey}
     // =========================================================================
     match /staffInvites/{emailKey} {
-      allow get: if isVerified() && isValidId(emailKey) && (myEmailKey() == emailKey || isAdmin());
-      allow list: if isVerified() && isAdmin();
+      allow get: if isAdmin() || (isVerified() && myEmailKey() == emailKey);
+      allow list: if isAdmin();
+      allow create: if isAdmin();
 
-      allow create: if isVerified()
-        && isValidId(emailKey)
-        && isValidStaffInvite(incoming())
-        && incoming().emailKey == emailKey
-        && incoming().invitedByUid == request.auth.uid
-        && incoming().status == 'Invited'
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAdmin();
-
-      allow update: if isVerified()
-        && isValidId(emailKey)
-        && isValidStaffInvite(incoming())
-        && incoming().emailKey == existing().emailKey
-        && incoming().email == existing().email
-        && incoming().invitedByUid == existing().invitedByUid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Action: Invited employee marks their invite as Activated upon signing in
-          (
-            myEmailKey() == emailKey
-            && existing().email == myEmail()
-            && existing().status == 'Invited'
-            && incoming().status == 'Activated'
-            && incoming().role == existing().role
-            && incoming().name == existing().name
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          )
-          // Action: Admin edits role/name/status of staff invite
-          || (
-            isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt'])
-          )
+      allow update: if isAdmin()
+        || (
+          isVerified()
+          && myEmailKey() == emailKey
+          && existing().status == 'Invited'
+          && incoming().status == 'Activated'
+          && incoming().role == existing().role
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         );
 
-      allow delete: if isVerified() && isValidId(emailKey) && isAdmin();
+      allow delete: if isAdmin();
     }
 
     // =========================================================================
-    // 3. /vendors/{vendorId} — Vendor submissions & review records
+    // 3. /vendors/{vendorId}
     // =========================================================================
     match /vendors/{vendorId} {
-      allow get: if isSignedInWithEmail()
-        && isValidId(vendorId)
-        && (
-          (
-            resource != null
-            && (
-              existing().ownerUid == request.auth.uid
-              || existing().email.lower() == myEmail()
-            )
+      allow get: if isStaff() || (resource != null && isVendorDocOwner(existing()));
+
+      allow list: if isStaff()
+        || (
+          hasEmail()
+          && (
+            resource.data.ownerUid == request.auth.uid
+            || resource.data.email == myEmail()
           )
-          || isStaff()
         );
 
-      allow list: if isSignedInWithEmail()
-        && (
-          resource.data.ownerUid == request.auth.uid
-          || resource.data.email == myEmail()
-          || isStaff()
-        );
+      allow create: if isAdmin()
+        || (isSignedIn() && incoming().ownerUid == request.auth.uid);
 
-      allow create: if isSignedInWithEmail()
-        && isValidId(vendorId)
-        && isValidVendor(incoming())
-        && incoming().id == vendorId
-        && incoming().ownerUid == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          (
-            incoming().email.lower() == myEmail()
-            && isValidId(incoming().invitationId)
-            && canSubmitVendorForInvite(incoming().invitationId, vendorId)
-          )
-          || isAdmin()
-        );
-
-      allow update: if isSignedInWithEmail()
-        && isValidId(vendorId)
-        && isValidVendor(incoming())
-        && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Action: Owning vendor resubmits ONLY when linked invitation has Action requested (atomic sync)
-          (
-            (existing().ownerUid == request.auth.uid || existing().email.lower() == myEmail())
-            && existing().status != 'Approved'
-            && incoming().email.lower() == existing().email.lower()
-            && incoming().submittedAt == existing().submittedAt
-            && incoming().invitationId == existing().invitationId
-            && isValidId(existing().invitationId)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'companyName', 'contactName', 'country', 'taxId', 'pan',
-              'bankName', 'accountName', 'accountNumber', 'ifsc', 'address',
-              'documents', 'status', 'risk', 'findings', 'decisionReason',
-              'reviewer', 'decidedBy', 'decidedAt', 'resubmittedAt', 'updatedAt'
-            ])
-            && exists(/databases/$(database)/documents/invitations/$(existing().invitationId))
-            && get(/databases/$(database)/documents/invitations/$(existing().invitationId)).data.status == 'Action requested'
-            && getAfter(/databases/$(database)/documents/invitations/$(existing().invitationId)).data.status == 'Submitted'
-          )
-          // Action: Admin override escape hatch (requires verified Admin)
-          || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'risk', 'findings', 'decisionReason', 'reviewer',
-              'reviewNote', 'decidedBy', 'decidedAt', 'updatedAt'
-            ])
-            && isAdmin()
-          )
-          // Action: Approver decision on Pending vendor (requires verified Staff)
-          || (
-            existing().status == 'Pending'
-            && incoming().status in ['Approved', 'Rejected']
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'reviewNote', 'decidedBy', 'decidedAt', 'updatedAt'
-            ])
-            && isStaff()
-          )
+      allow update: if isStaff()
+        || (
+          isVendorDocOwner(existing())
+          && existing().status != 'Approved'
+          && incoming().ownerUid == existing().ownerUid
         );
 
       allow delete: if false;
 
-      // =======================================================================
-      // 3a. /vendors/{vendorId}/comments/{commentId} — Master Gate, Staff ONLY
-      // =======================================================================
       match /comments/{commentId} {
-        allow get: if isVerified()
-          && isValidId(vendorId)
-          && isValidId(commentId)
-          && isStaff()
-          && exists(/databases/$(database)/documents/vendors/$(vendorId));
-
-        allow list: if isVerified()
-          && isValidId(vendorId)
-          && isStaff()
-          && exists(/databases/$(database)/documents/vendors/$(vendorId));
-
-        allow create: if isVerified()
-          && isValidId(vendorId)
-          && isValidId(commentId)
-          && isValidVendorComment(incoming())
-          && incoming().id == commentId
-          && incoming().vendorId == vendorId
-          && incoming().createdAt == request.time
-          && isStaff()
-          && exists(/databases/$(database)/documents/vendors/$(vendorId));
-
+        allow get: if isStaff();
+        allow list: if isStaff();
+        allow create: if isStaff();
         allow update: if false;
         allow delete: if false;
       }
     }
 
     // =========================================================================
-    // 4. /invitations/{inviteId} — Vendor invitations & update requests
+    // 4. /invitations/{inviteId}
     // =========================================================================
     match /invitations/{inviteId} {
-      allow get: if isSignedInWithEmail()
-        && isValidId(inviteId)
-        && (
-          (
-            resource != null
-            && (
-              existing().ownerUid == request.auth.uid
-              || existing().contactEmail.lower() == myEmail()
-            )
-          )
-          || isStaff()
-        );
+      allow get: if isStaff() || (resource != null && isInviteOwner(existing()));
 
-      allow list: if isSignedInWithEmail()
-        && (
-          resource.data.ownerUid == request.auth.uid
-          || resource.data.contactEmail == myEmail()
-          || isStaff()
-        );
-
-      allow create: if isSignedInWithEmail()
-        && isValidId(inviteId)
-        && isValidInvitation(incoming())
-        && incoming().id == inviteId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          (
-            incoming().contactEmail.lower() == myEmail()
-            && incoming().ownerUid == request.auth.uid
-            && incoming().status == 'Invited'
-            && incoming().vendorId == ''
-            && incoming().requestType == ''
-            && incoming().requestNote == ''
-          )
-          || isAdmin()
-        );
-
-      allow update: if isSignedInWithEmail()
-        && isValidId(inviteId)
-        && isValidInvitation(incoming())
-        && incoming().id == existing().id
-        && incoming().contactEmail.lower() == existing().contactEmail.lower()
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Action: Owning vendor (or email-invited vendor) submits registration on active invitation
-          (
-            (existing().ownerUid == request.auth.uid || existing().contactEmail.lower() == myEmail())
-            && existing().status in ['Invited', 'Action requested']
-            && incoming().ownerUid == request.auth.uid
-            && incoming().status in ['Invited', 'Submitted']
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'ownerUid', 'companyName', 'contactName', 'status', 'vendorId', 'requestType', 'requestNote', 'updatedAt'
-            ])
-          )
-          // Action: Verified Admin manages invitation (resend, revoke, request update)
-          || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'expiresAt', 'requestType', 'requestNote', 'vendorId', 'updatedAt'
-            ])
-            && isAdmin()
-          )
-          // Action: Verified Staff (Approver) requests vendor update on non-revoked invitation
-          || (
-            existing().status != 'Revoked'
-            && incoming().status == 'Action requested'
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'expiresAt', 'requestType', 'requestNote', 'updatedAt'
-            ])
-            && isStaff()
+      allow list: if isStaff()
+        || (
+          hasEmail()
+          && (
+            resource.data.ownerUid == request.auth.uid
+            || resource.data.contactEmail == myEmail()
           )
         );
 
+      allow create: if isAdmin()
+        || (isSignedIn() && incoming().ownerUid == request.auth.uid);
+
+      allow update: if isStaff() || isInviteOwner(existing());
       allow delete: if false;
     }
 
     // =========================================================================
-    // 5. /vendorDrafts/{uid} — Owner-private registration drafts
+    // 5. /vendorDrafts/{uid}
     // =========================================================================
     match /vendorDrafts/{uid} {
-      allow get: if isSignedInWithEmail() && isValidId(uid) && request.auth.uid == uid;
+      allow get: if isSignedIn() && request.auth.uid == uid;
       allow list: if false;
-
-      allow create: if isSignedInWithEmail()
-        && isValidId(uid)
-        && request.auth.uid == uid
-        && isValidVendorDraft(incoming())
-        && incoming().updatedAt == request.time;
-
-      allow update: if isSignedInWithEmail()
-        && isValidId(uid)
-        && request.auth.uid == uid
-        && isValidVendorDraft(incoming())
-        && incoming().uid == existing().uid
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'invitationId', 'companyName', 'contactName', 'country', 'taxId',
-          'pan', 'bankName', 'accountName', 'accountNumber', 'ifsc', 'address', 'updatedAt'
-        ]);
-
-      allow delete: if isSignedInWithEmail() && isValidId(uid) && request.auth.uid == uid;
+      allow create: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isSignedIn() && request.auth.uid == uid;
+      allow delete: if isSignedIn() && request.auth.uid == uid;
     }
 
     // =========================================================================
-    // 6. /audit/{auditId} — Immutable audit log
+    // 6. /audit/{auditId}
     // =========================================================================
     match /audit/{auditId} {
-      allow get: if isVerified() && isValidId(auditId) && isStaff();
-      allow list: if isVerified() && isStaff();
-
-      allow create: if isSignedInWithEmail()
-        && isValidId(auditId)
-        && isValidAuditEvent(incoming())
-        && incoming().timestamp == request.time;
-
+      allow get: if isStaff();
+      allow list: if isStaff();
+      allow create: if isSignedIn() && incoming().actorUid == request.auth.uid;
       allow update: if false;
       allow delete: if false;
     }
 
     // =========================================================================
-    // 7. /settings/{settingId} — Workspace config (/settings/config)
+    // 7. /settings/{settingId}
     // =========================================================================
     match /settings/{settingId} {
-      allow get: if isSignedInWithEmail() && settingId == 'config';
+      allow get: if isSignedIn() && settingId == 'config';
       allow list: if false;
-
-      allow create: if isVerified()
-        && settingId == 'config'
-        && isValidSettings(incoming())
-        && incoming().updatedAt == request.time
-        && isAdmin();
-
-      allow update: if isVerified()
-        && settingId == 'config'
-        && isValidSettings(incoming())
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'strictGstinChecksum', 'demoSeeded', 'updatedByUid', 'updatedAt'
-        ])
-        && isAdmin();
-
+      allow create: if isAdmin() && settingId == 'config';
+      allow update: if isAdmin() && settingId == 'config';
       allow delete: if false;
     }
 
     // =========================================================================
-    // 8. /taxIdIndex/{taxKey} — PII-free duplicate GSTIN lookup
+    // 8. /taxIdIndex/{taxKey}
     // =========================================================================
     match /taxIdIndex/{taxKey} {
-      allow get: if isSignedInWithEmail() && isValidId(taxKey);
+      allow get: if isSignedIn();
       allow list: if false;
-
-      allow create: if isSignedInWithEmail()
-        && isValidId(taxKey)
-        && isValidTaxIdIndex(incoming())
-        && incoming().ownerUid == request.auth.uid
-        && incoming().createdAt == request.time;
-
-      allow update: if isSignedInWithEmail()
-        && isValidId(taxKey)
-        && isValidTaxIdIndex(incoming())
-        && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'ownerUid'])
-        && (
-          (existing().ownerUid == request.auth.uid && incoming().ownerUid == existing().ownerUid)
-          || isAdmin()
-        );
-
-      allow delete: if isVerified() && isValidId(taxKey) && isAdmin();
+      allow create: if isSignedIn() && incoming().ownerUid == request.auth.uid;
+      allow update: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow delete: if isAdmin();
     }
   }
 }
