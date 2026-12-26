@@ -14,7 +14,7 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function hasEmail() {
+    function isSignedInWithEmail() {
       return isSignedIn()
         && 'email' in request.auth.token
         && request.auth.token.email is string
@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return hasEmail()
+      return isSignedInWithEmail()
         && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true;
     }
@@ -43,6 +43,7 @@ service cloud.firestore {
       return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
     }
 
+    // Bootstrap Admin strictly requires verified email (Google Sign-In)
     function isBootstrapAdmin() {
       return isVerified() && myEmail() == 'sagarveerala3@gmail.com';
     }
@@ -55,10 +56,12 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    // Admin / Staff roles granted via Admin-created staffInvites work with
+    // Email/Password sign-in even when email_verified == false
     function isAdmin() {
       return isBootstrapAdmin()
         || (
-          isVerified()
+          isSignedInWithEmail()
           && hasUserDoc()
           && currentUserDoc().role == 'Admin'
           && currentUserDoc().status == 'Active'
@@ -68,7 +71,7 @@ service cloud.firestore {
     function isStaff() {
       return isBootstrapAdmin()
         || (
-          isVerified()
+          isSignedInWithEmail()
           && hasUserDoc()
           && currentUserDoc().status == 'Active'
           && (currentUserDoc().role == 'Admin' || currentUserDoc().role == 'Approver')
@@ -76,7 +79,7 @@ service cloud.firestore {
     }
 
     function hasMatchingStaffInvite(targetRole) {
-      return isVerified()
+      return isSignedInWithEmail()
         && exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
         && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.status == 'Invited'
         && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.email.lower() == myEmail()
@@ -84,7 +87,7 @@ service cloud.firestore {
     }
 
     function isVendorDocOwner(data) {
-      return hasEmail()
+      return isSignedInWithEmail()
         && (
           ('ownerUid' in data && data.ownerUid == request.auth.uid)
           || ('email' in data && data.email is string && data.email.lower() == myEmail())
@@ -92,7 +95,7 @@ service cloud.firestore {
     }
 
     function isInviteOwner(data) {
-      return hasEmail()
+      return isSignedInWithEmail()
         && (
           ('ownerUid' in data && data.ownerUid == request.auth.uid)
           || ('contactEmail' in data && data.contactEmail is string && data.contactEmail.lower() == myEmail())
@@ -106,7 +109,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isSignedInWithEmail()
         && request.auth.uid == uid
         && (
           incoming().role == 'Vendor'
@@ -114,7 +117,7 @@ service cloud.firestore {
           || hasMatchingStaffInvite(incoming().role)
         );
 
-      allow update: if isSignedIn()
+      allow update: if isSignedInWithEmail()
         && (
           isAdmin()
           || (
@@ -124,8 +127,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'lastLogin', 'updatedAt'])
           )
           || (
-            isVerified()
-            && request.auth.uid == uid
+            request.auth.uid == uid
             && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'lastLogin', 'updatedAt'])
             && (
@@ -142,14 +144,15 @@ service cloud.firestore {
     // 2. /staffInvites/{emailKey}
     // =========================================================================
     match /staffInvites/{emailKey} {
-      allow get: if isAdmin() || (isVerified() && myEmailKey() == emailKey);
+      allow get: if isAdmin() || (isSignedInWithEmail() && myEmailKey() == emailKey);
       allow list: if isAdmin();
       allow create: if isAdmin();
 
       allow update: if isAdmin()
         || (
-          isVerified()
+          isSignedInWithEmail()
           && myEmailKey() == emailKey
+          && existing().email.lower() == myEmail()
           && existing().status == 'Invited'
           && incoming().status == 'Activated'
           && incoming().role == existing().role
@@ -167,7 +170,7 @@ service cloud.firestore {
 
       allow list: if isStaff()
         || (
-          hasEmail()
+          isSignedInWithEmail()
           && (
             resource.data.ownerUid == request.auth.uid
             || resource.data.email == myEmail()
@@ -175,7 +178,7 @@ service cloud.firestore {
         );
 
       allow create: if isAdmin()
-        || (isSignedIn() && incoming().ownerUid == request.auth.uid);
+        || (isSignedInWithEmail() && incoming().ownerUid == request.auth.uid);
 
       allow update: if isStaff()
         || (
@@ -203,7 +206,7 @@ service cloud.firestore {
 
       allow list: if isStaff()
         || (
-          hasEmail()
+          isSignedInWithEmail()
           && (
             resource.data.ownerUid == request.auth.uid
             || resource.data.contactEmail == myEmail()
@@ -211,7 +214,7 @@ service cloud.firestore {
         );
 
       allow create: if isAdmin()
-        || (isSignedIn() && incoming().ownerUid == request.auth.uid);
+        || (isSignedInWithEmail() && incoming().ownerUid == request.auth.uid);
 
       allow update: if isStaff() || isInviteOwner(existing());
       allow delete: if false;
@@ -221,11 +224,11 @@ service cloud.firestore {
     // 5. /vendorDrafts/{uid}
     // =========================================================================
     match /vendorDrafts/{uid} {
-      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow get: if isSignedInWithEmail() && request.auth.uid == uid;
       allow list: if false;
-      allow create: if isSignedIn() && request.auth.uid == uid;
-      allow update: if isSignedIn() && request.auth.uid == uid;
-      allow delete: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedInWithEmail() && request.auth.uid == uid;
+      allow update: if isSignedInWithEmail() && request.auth.uid == uid;
+      allow delete: if isSignedInWithEmail() && request.auth.uid == uid;
     }
 
     // =========================================================================
@@ -234,7 +237,7 @@ service cloud.firestore {
     match /audit/{auditId} {
       allow get: if isStaff();
       allow list: if isStaff();
-      allow create: if isSignedIn() && incoming().actorUid == request.auth.uid;
+      allow create: if isSignedInWithEmail() && incoming().actorUid == request.auth.uid;
       allow update: if false;
       allow delete: if false;
     }
@@ -243,7 +246,7 @@ service cloud.firestore {
     // 7. /settings/{settingId}
     // =========================================================================
     match /settings/{settingId} {
-      allow get: if isSignedIn() && settingId == 'config';
+      allow get: if isSignedInWithEmail() && settingId == 'config';
       allow list: if false;
       allow create: if isAdmin() && settingId == 'config';
       allow update: if isAdmin() && settingId == 'config';
@@ -254,10 +257,10 @@ service cloud.firestore {
     // 8. /taxIdIndex/{taxKey}
     // =========================================================================
     match /taxIdIndex/{taxKey} {
-      allow get: if isSignedIn();
+      allow get: if isSignedInWithEmail();
       allow list: if false;
-      allow create: if isSignedIn() && incoming().ownerUid == request.auth.uid;
-      allow update: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isSignedInWithEmail() && incoming().ownerUid == request.auth.uid;
+      allow update: if isAdmin() || (isSignedInWithEmail() && existing().ownerUid == request.auth.uid);
       allow delete: if isAdmin();
     }
   }
