@@ -138,7 +138,6 @@ async function startServer() {
         res.status(400).json({ error: 'Upload at least one PDF, PNG, or JPG document.' });
         return;
       }
-      const results = [];
       for (const file of files) {
         if (!isAllowedUpload(file)) {
           res.status(400).json({
@@ -146,35 +145,63 @@ async function startServer() {
           });
           return;
         }
-        try {
-          if (process.env.GEMINI_API_KEY) {
-            const extracted = await extractDocumentFields(
-              file.buffer,
-              file.mimetype,
-              file.originalname,
-            );
-            results.push({ filename: file.originalname, extractedBy: 'gemini', ...extracted });
-          } else {
+      }
+
+      const AI_EXTRACT_TIMEOUT_MS = 12000;
+      const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`AI extraction timed out after ${ms / 1000}s.`)), ms);
+          promise.then(
+            (val) => {
+              clearTimeout(timer);
+              resolve(val);
+            },
+            (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
+
+      const results = [];
+      try {
+        const extractedAll = await Promise.all(
+          files.map(async (file) => {
+            if (process.env.GEMINI_API_KEY) {
+              try {
+                const extracted = await withTimeout(
+                  extractDocumentFields(file.buffer, file.mimetype, file.originalname),
+                  AI_EXTRACT_TIMEOUT_MS,
+                );
+                return { filename: file.originalname, extractedBy: 'gemini' as const, ...extracted };
+              } catch (err) {
+                const offline = extractDocumentOffline(file.buffer, file.originalname);
+                if (offline) {
+                  return {
+                    filename: file.originalname,
+                    extractedBy: 'pdf-fallback' as const,
+                    ...offline,
+                    summary: `${offline.summary} (Gemini was slow/unavailable, used instant offline PDF parser.)`,
+                  };
+                }
+                throw err;
+              }
+            }
             const offline = extractDocumentOffline(file.buffer, file.originalname);
             if (!offline) {
-              res.status(502).json({
-                error: 'GEMINI_API_KEY is not configured and no readable text was found (offline fallback supports text-based PDFs).',
-              });
-              return;
+              throw new Error(
+                'GEMINI_API_KEY is not configured and no readable text was found (offline fallback supports text-based PDFs).',
+              );
             }
-            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
-          }
-        } catch (err) {
-          const offline = extractDocumentOffline(file.buffer, file.originalname);
-          if (offline) {
-            results.push({ filename: file.originalname, extractedBy: 'pdf-fallback', ...offline });
-          } else {
-            res.status(502).json({
-              error: err instanceof Error ? err.message : 'Document extraction failed.',
-            });
-            return;
-          }
-        }
+            return { filename: file.originalname, extractedBy: 'pdf-fallback' as const, ...offline };
+          }),
+        );
+        results.push(...extractedAll);
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Document extraction failed.',
+        });
+        return;
       }
       res.json({ results });
     },

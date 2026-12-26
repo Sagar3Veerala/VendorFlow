@@ -234,40 +234,45 @@ export async function syncSignedInUser(fbUser: FirebaseUser): Promise<WorkspaceU
       }
     }
 
-    const batch = writeBatch(db);
-    batch.set(userRef, {
-      uid,
-      name: assignedName,
-      email,
-      role: assignedRole,
-      status: 'Active',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      lastLogin: serverTimestamp(),
-    });
-
-    if (hasActiveStaffInvite) {
-      batch.update(inviteRef, {
-        status: 'Activated',
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const auditId = makeShortId('AUD');
-    batch.set(doc(db, 'audit', auditId), {
-      vendorId: `USER-${uid.slice(0, 12)}`,
-      actorUid: uid,
-      actor: email,
-      action: assignedRole === 'Vendor' ? 'Vendor account signed in' : 'Workspace staff signed in',
-      details: `Profile initialized with role ${assignedRole}.`,
-      eventTime: new Date().toISOString(),
-      timestamp: serverTimestamp(),
-    });
-
     try {
-      await batch.commit();
+      await setDoc(userRef, {
+        uid,
+        name: assignedName,
+        email,
+        role: assignedRole,
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        lastLogin: serverTimestamp(),
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+    }
+
+    if (hasActiveStaffInvite) {
+      try {
+        await updateDoc(inviteRef, {
+          status: 'Activated',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (invErr) {
+        console.warn('Could not mark staff invite as Activated:', invErr);
+      }
+    }
+
+    try {
+      const auditId = makeShortId('AUD');
+      await setDoc(doc(db, 'audit', auditId), {
+        vendorId: `USER-${uid.slice(0, 12)}`,
+        actorUid: uid,
+        actor: email,
+        action: assignedRole === 'Vendor' ? 'Vendor account signed in' : 'Workspace staff signed in',
+        details: `Profile initialized with role ${assignedRole}.`,
+        eventTime: new Date().toISOString(),
+        timestamp: serverTimestamp(),
+      });
+    } catch (audErr) {
+      console.warn('Non-fatal initial audit write skipped:', audErr);
     }
 
     if (assignedRole === 'Admin') {
