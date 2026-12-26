@@ -14,9 +14,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
+    function isSignedInWithEmail() {
       return isSignedIn()
+        && 'email' in request.auth.token
         && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5;
+    }
+
+    function isVerified() {
+      return isSignedInWithEmail()
+        && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true;
     }
 
@@ -72,6 +79,24 @@ service cloud.firestore {
           && hasUserDoc()
           && currentUserDoc().status == 'Active'
           && (currentUserDoc().role == 'Admin' || currentUserDoc().role == 'Approver')
+        );
+    }
+
+    function canSubmitVendorForInviteData(before, after, vendorId) {
+      return (before.ownerUid == request.auth.uid || before.contactEmail.lower() == myEmail())
+        && before.status in ['Invited', 'Action requested']
+        && after.ownerUid == request.auth.uid
+        && after.vendorId == vendorId
+        && after.status == 'Submitted';
+    }
+
+    function canSubmitVendorForInvite(inviteId, vendorId) {
+      return exists(/databases/$(database)/documents/invitations/$(inviteId))
+        && existsAfter(/databases/$(database)/documents/invitations/$(inviteId))
+        && canSubmitVendorForInviteData(
+          get(/databases/$(database)/documents/invitations/$(inviteId)).data,
+          getAfter(/databases/$(database)/documents/invitations/$(inviteId)).data,
+          vendorId
         );
     }
 
@@ -289,31 +314,36 @@ service cloud.firestore {
     // 1. /users/{uid} — Strict PII isolation + zero self-escalation
     // =========================================================================
     match /users/{uid} {
-      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow get: if isValidId(uid)
+        && (
+          (isSignedInWithEmail() && request.auth.uid == uid)
+          || (isVerified() && isAdmin())
+        );
       allow list: if isVerified() && isAdmin();
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(uid)
         && request.auth.uid == uid
         && isValidUser(incoming())
         && incoming().uid == uid
-        && incoming().email == myEmail()
+        && incoming().email.lower() == myEmail()
         && incoming().status == 'Active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && incoming().lastLogin == request.time
         && (
-          (isBootstrapAdmin() && incoming().role == 'Admin')
+          incoming().role == 'Vendor'
+          || (isBootstrapAdmin() && incoming().role == 'Admin')
           || (
-            exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
+            isVerified()
+            && exists(/databases/$(database)/documents/staffInvites/$(myEmailKey()))
             && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.status == 'Invited'
             && get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.email == myEmail()
             && incoming().role == get(/databases/$(database)/documents/staffInvites/$(myEmailKey())).data.role
           )
-          || incoming().role == 'Vendor'
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedInWithEmail()
         && isValidId(uid)
         && isValidUser(incoming())
         && incoming().uid == existing().uid
@@ -322,21 +352,24 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           // Action: Owner records login timestamp or display name (never role or status)
+          // Unverified email/password allowed strictly for Vendor role; Staff roles require verified email
           (
             request.auth.uid == uid
+            && (existing().role == 'Vendor' || isVerified())
             && incoming().role == existing().role
             && incoming().status == existing().status
             && incoming().lastLogin == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'lastLogin', 'updatedAt'])
           )
-          // Action: Admin updates any employee's name, role, or status
+          // Action: Verified Admin updates any employee's name, role, or status
           || (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt', 'lastLogin'])
           )
-          // Action: Owner upgrades from Vendor to Admin-invited Staff role
+          // Action: Verified owner upgrades from Vendor to Bootstrap Admin or Admin-invited Staff role
           || (
-            request.auth.uid == uid
+            isVerified()
+            && request.auth.uid == uid
             && existing().status == 'Active'
             && incoming().status == 'Active'
             && incoming().lastLogin == request.time
@@ -406,21 +439,27 @@ service cloud.firestore {
     // 3. /vendors/{vendorId} — Vendor submissions & review records
     // =========================================================================
     match /vendors/{vendorId} {
-      allow get: if isVerified()
+      allow get: if isSignedInWithEmail()
         && isValidId(vendorId)
         && (
-          (resource != null && (existing().ownerUid == request.auth.uid || existing().email == myEmail()))
+          (
+            resource != null
+            && (
+              existing().ownerUid == request.auth.uid
+              || existing().email.lower() == myEmail()
+            )
+          )
           || isStaff()
         );
 
-      allow list: if isVerified()
+      allow list: if isSignedInWithEmail()
         && (
           resource.data.ownerUid == request.auth.uid
           || resource.data.email == myEmail()
           || isStaff()
         );
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(vendorId)
         && isValidVendor(incoming())
         && incoming().id == vendorId
@@ -428,17 +467,15 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
-          || (
-            incoming().email == myEmail()
+          (
+            incoming().email.lower() == myEmail()
             && isValidId(incoming().invitationId)
-            && existsAfter(/databases/$(database)/documents/invitations/$(incoming().invitationId))
-            && getAfter(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.vendorId == vendorId
-            && getAfter(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.status == 'Submitted'
+            && canSubmitVendorForInvite(incoming().invitationId, vendorId)
           )
+          || isAdmin()
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedInWithEmail()
         && isValidId(vendorId)
         && isValidVendor(incoming())
         && incoming().id == existing().id
@@ -448,9 +485,9 @@ service cloud.firestore {
         && (
           // Action: Owning vendor resubmits ONLY when linked invitation has Action requested (atomic sync)
           (
-            (existing().ownerUid == request.auth.uid || existing().email == myEmail())
+            (existing().ownerUid == request.auth.uid || existing().email.lower() == myEmail())
             && existing().status != 'Approved'
-            && incoming().email == existing().email
+            && incoming().email.lower() == existing().email.lower()
             && incoming().submittedAt == existing().submittedAt
             && incoming().invitationId == existing().invitationId
             && isValidId(existing().invitationId)
@@ -464,7 +501,7 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/invitations/$(existing().invitationId)).data.status == 'Action requested'
             && getAfter(/databases/$(database)/documents/invitations/$(existing().invitationId)).data.status == 'Submitted'
           )
-          // Action: Admin override escape hatch
+          // Action: Admin override escape hatch (requires verified Admin)
           || (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'risk', 'findings', 'decisionReason', 'reviewer',
@@ -472,7 +509,7 @@ service cloud.firestore {
             ])
             && isAdmin()
           )
-          // Action: Approver decision on Pending vendor (terminal Approved state locked for non-Admin)
+          // Action: Approver decision on Pending vendor (requires verified Staff)
           || (
             existing().status == 'Pending'
             && incoming().status in ['Approved', 'Rejected']
@@ -519,21 +556,27 @@ service cloud.firestore {
     // 4. /invitations/{inviteId} — Vendor invitations & update requests
     // =========================================================================
     match /invitations/{inviteId} {
-      allow get: if isVerified()
+      allow get: if isSignedInWithEmail()
         && isValidId(inviteId)
         && (
-          (resource != null && (existing().ownerUid == request.auth.uid || existing().contactEmail == myEmail()))
+          (
+            resource != null
+            && (
+              existing().ownerUid == request.auth.uid
+              || existing().contactEmail.lower() == myEmail()
+            )
+          )
           || isStaff()
         );
 
-      allow list: if isVerified()
+      allow list: if isSignedInWithEmail()
         && (
           resource.data.ownerUid == request.auth.uid
           || resource.data.contactEmail == myEmail()
           || isStaff()
         );
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(inviteId)
         && isValidInvitation(incoming())
         && incoming().id == inviteId
@@ -541,7 +584,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().contactEmail == myEmail()
+            incoming().contactEmail.lower() == myEmail()
             && incoming().ownerUid == request.auth.uid
             && incoming().status == 'Invited'
             && incoming().vendorId == ''
@@ -551,17 +594,17 @@ service cloud.firestore {
           || isAdmin()
         );
 
-      allow update: if isVerified()
+      allow update: if isSignedInWithEmail()
         && isValidId(inviteId)
         && isValidInvitation(incoming())
         && incoming().id == existing().id
-        && incoming().contactEmail == existing().contactEmail
+        && incoming().contactEmail.lower() == existing().contactEmail.lower()
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Invited vendor claims or submits registration on active invitation
+          // Action: Owning vendor (or email-invited vendor) submits registration on active invitation
           (
-            (existing().ownerUid == request.auth.uid || existing().contactEmail == myEmail())
+            (existing().ownerUid == request.auth.uid || existing().contactEmail.lower() == myEmail())
             && existing().status in ['Invited', 'Action requested']
             && incoming().ownerUid == request.auth.uid
             && incoming().status in ['Invited', 'Submitted']
@@ -569,14 +612,14 @@ service cloud.firestore {
               'ownerUid', 'companyName', 'contactName', 'status', 'vendorId', 'requestType', 'requestNote', 'updatedAt'
             ])
           )
-          // Action: Admin manages invitation (resend, revoke, request update)
+          // Action: Verified Admin manages invitation (resend, revoke, request update)
           || (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'expiresAt', 'requestType', 'requestNote', 'vendorId', 'updatedAt'
             ])
             && isAdmin()
           )
-          // Action: Staff (Approver) requests vendor update on non-revoked invitation
+          // Action: Verified Staff (Approver) requests vendor update on non-revoked invitation
           || (
             existing().status != 'Revoked'
             && incoming().status == 'Action requested'
@@ -594,16 +637,16 @@ service cloud.firestore {
     // 5. /vendorDrafts/{uid} — Owner-private registration drafts
     // =========================================================================
     match /vendorDrafts/{uid} {
-      allow get: if isVerified() && isValidId(uid) && request.auth.uid == uid;
+      allow get: if isSignedInWithEmail() && isValidId(uid) && request.auth.uid == uid;
       allow list: if false;
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(uid)
         && request.auth.uid == uid
         && isValidVendorDraft(incoming())
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerified()
+      allow update: if isSignedInWithEmail()
         && isValidId(uid)
         && request.auth.uid == uid
         && isValidVendorDraft(incoming())
@@ -614,7 +657,7 @@ service cloud.firestore {
           'pan', 'bankName', 'accountName', 'accountNumber', 'ifsc', 'address', 'updatedAt'
         ]);
 
-      allow delete: if isVerified() && isValidId(uid) && request.auth.uid == uid;
+      allow delete: if isSignedInWithEmail() && isValidId(uid) && request.auth.uid == uid;
     }
 
     // =========================================================================
@@ -624,7 +667,7 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(auditId) && isStaff();
       allow list: if isVerified() && isStaff();
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(auditId)
         && isValidAuditEvent(incoming())
         && incoming().timestamp == request.time;
@@ -662,16 +705,16 @@ service cloud.firestore {
     // 8. /taxIdIndex/{taxKey} — PII-free duplicate GSTIN lookup
     // =========================================================================
     match /taxIdIndex/{taxKey} {
-      allow get: if isVerified() && isValidId(taxKey);
+      allow get: if isSignedInWithEmail() && isValidId(taxKey);
       allow list: if false;
 
-      allow create: if isVerified()
+      allow create: if isSignedInWithEmail()
         && isValidId(taxKey)
         && isValidTaxIdIndex(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time;
 
-      allow update: if isVerified()
+      allow update: if isSignedInWithEmail()
         && isValidId(taxKey)
         && isValidTaxIdIndex(incoming())
         && incoming().createdAt == existing().createdAt

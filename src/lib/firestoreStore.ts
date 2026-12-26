@@ -2,6 +2,7 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -97,21 +98,32 @@ function sanitizeDocForFirestore(docItem: VendorDocument): Record<string, unknow
     }
   }
   const out: Record<string, unknown> = {
-    id: docItem.id.slice(0, 64),
+    id: (docItem.id || 'DOC-ITEM').slice(0, 64),
     category: docItem.category,
-    type: docItem.type.slice(0, 120),
-    filename: docItem.filename.slice(0, 200),
+    type: (docItem.type || 'Document').slice(0, 120),
+    filename: (docItem.filename || 'document').slice(0, 200),
     mimeType: (docItem.mimeType || 'application/octet-stream').slice(0, 120),
     size: Math.floor(Math.min(Math.max(0, Number(docItem.size) || 0), 10485760)),
     readNote: (docItem.readNote || '').slice(0, 500),
-    extractedBy: docItem.extractedBy === 'gemini' ? 'gemini' : 'none',
+    extractedBy:
+      docItem.extractedBy === 'gemini' || docItem.extractedBy === 'pdf-fallback'
+        ? docItem.extractedBy
+        : 'none',
     identifiers: cleanIds,
   };
   if (typeof docItem.storedAs === 'string' && docItem.storedAs.trim()) {
     out.storedAs = docItem.storedAs.trim().slice(0, 200);
   }
-  if (docItem.confidence && Object.keys(docItem.confidence).length > 0) {
-    out.confidence = docItem.confidence;
+  if (docItem.confidence && typeof docItem.confidence === 'object') {
+    const cleanConfidence: Record<string, string> = {};
+    for (const [k, v] of Object.entries(docItem.confidence)) {
+      if (v === 'high' || v === 'medium' || v === 'low') {
+        cleanConfidence[k] = v;
+      }
+    }
+    if (Object.keys(cleanConfidence).length > 0) {
+      out.confidence = cleanConfidence;
+    }
   }
   if (Array.isArray(docItem.flags) && docItem.flags.length > 0) {
     out.flags = docItem.flags.slice(0, 10).map((f) => String(f).slice(0, 200));
@@ -868,7 +880,7 @@ export async function createVendorInvitation(
   contactName: string,
   email: string,
   actorUser: SafeInternalUser,
-): Promise<{ id: string; companyName: string; email: string; link: string }> {
+): Promise<{ id: string; companyName: string; email: string; link: string; emailBody: string }> {
   const cleanCompany = companyName.trim().slice(0, 200);
   const cleanContact = contactName.trim().slice(0, 120);
   const cleanEmail = email.trim().toLowerCase().slice(0, 200);
@@ -924,11 +936,13 @@ export async function createVendorInvitation(
     handleFirestoreError(err, OperationType.CREATE, `invitations/${inviteId}`);
   }
 
+  const link = `${window.location.origin}/?invite=${encodeURIComponent(inviteId)}`;
   return {
     id: inviteId,
     companyName: cleanCompany,
     email: cleanEmail,
-    link: `${window.location.origin}/?invite=${encodeURIComponent(inviteId)}`,
+    link,
+    emailBody: `Hello ${cleanContact},\n\nYou have been invited to complete vendor onboarding for ${cleanCompany} on VendorFlow AI.\n\nOpen your secure registration link (valid for 7 days):\n${link}\n\nRegards,\nProcurement Team`,
   };
 }
 
@@ -936,7 +950,7 @@ export async function createBulkVendorInvitations(
   rows: Array<{ company: string; contact: string; email: string; duplicate?: boolean }>,
   skipDuplicates: boolean,
   actorUser: SafeInternalUser,
-): Promise<Array<{ id: string; companyName: string; email: string; link: string }>> {
+): Promise<Array<{ id: string; companyName: string; email: string; link: string; emailBody: string }>> {
   const existing = await fetchInvitations();
   const activeEmails = new Set(
     existing.invitations
@@ -951,7 +965,7 @@ export async function createBulkVendorInvitations(
   const actor = formatActor(actorUser);
   const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
   const nowIso = new Date().toISOString();
-  const created: Array<{ id: string; companyName: string; email: string; link: string }> = [];
+  const created: Array<{ id: string; companyName: string; email: string; link: string; emailBody: string }> = [];
 
   const batch = writeBatch(db);
   for (const row of rows.slice(0, 100)) {
@@ -986,11 +1000,13 @@ export async function createBulkVendorInvitations(
       eventTime: nowIso,
       timestamp: serverTimestamp(),
     });
+    const link = `${window.location.origin}/?invite=${encodeURIComponent(inviteId)}`;
     created.push({
       id: inviteId,
       companyName: cleanCompany,
       email: cleanEmail,
-      link: `${window.location.origin}/?invite=${encodeURIComponent(inviteId)}`,
+      link,
+      emailBody: `Hello ${cleanContact},\n\nYou have been invited to complete vendor onboarding for ${cleanCompany} on VendorFlow AI.\n\nOpen your secure registration link (valid for 7 days):\n${link}\n\nRegards,\nProcurement Team`,
     });
   }
 
@@ -1368,19 +1384,25 @@ export async function loadVendorPortalContext(
     inviteId = snap.id;
     inviteData = data;
   } else {
-    // Look up existing invitation owned by this user or matching their email
-    let byOwner;
-    let byEmail;
+    // Look up existing invitation owned by this user or sent to their email address
+    let byOwnerSnap;
+    let byEmailSnap = null;
     try {
-      [byOwner, byEmail] = await Promise.all([
-        getDocs(query(collection(db, 'invitations'), where('ownerUid', '==', uid), limit(10))),
-        getDocs(query(collection(db, 'invitations'), where('contactEmail', '==', email), limit(10))),
-      ]);
+      byOwnerSnap = await getDocs(
+        query(collection(db, 'invitations'), where('ownerUid', '==', uid), limit(10)),
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'invitations');
     }
+    try {
+      byEmailSnap = await getDocs(
+        query(collection(db, 'invitations'), where('contactEmail', '==', email), limit(10)),
+      );
+    } catch {
+      byEmailSnap = null;
+    }
 
-    const candidates = [...byOwner.docs, ...byEmail.docs].filter(
+    const candidates = [...byOwnerSnap.docs, ...(byEmailSnap ? byEmailSnap.docs : [])].filter(
       (d) => d.data().status !== 'Revoked',
     );
     if (candidates.length > 0) {
@@ -1604,7 +1626,12 @@ export async function submitVendorRegistration(
   }
 
   const sanitizedDocs = docs.slice(0, 5).map(sanitizeDocForFirestore);
-  const sanitizedFindings = verdict.findings.slice(0, 30);
+  const sanitizedFindings = verdict.findings.slice(0, 30).map((f) => ({
+    check: String(f.check || 'Validation check').slice(0, 160),
+    finding: String(f.finding || 'Manual review required.').slice(0, 500),
+    severity: f.severity === 'High' || f.severity === 'Medium' || f.severity === 'Low' ? f.severity : 'Medium',
+  }));
+  const decisionReason = (verdict.reason || 'Submission processed.').slice(0, 500);
 
   const batch = writeBatch(db);
   const vendorRef = doc(db, 'vendors', vendorId);
@@ -1625,7 +1652,7 @@ export async function submitVendorRegistration(
       status: verdict.status,
       risk: verdict.risk,
       findings: sanitizedFindings,
-      decisionReason: verdict.reason.slice(0, 500),
+      decisionReason,
       reviewer,
       decidedBy: verdict.status === 'Pending' ? '' : 'Automated engine',
       decidedAt: verdict.status === 'Pending' ? '' : nowIso,
@@ -1654,7 +1681,7 @@ export async function submitVendorRegistration(
       status: verdict.status,
       risk: verdict.risk,
       findings: sanitizedFindings,
-      decisionReason: verdict.reason.slice(0, 500),
+      decisionReason,
       reviewer,
       reviewNote: '',
       decidedBy: verdict.status === 'Pending' ? '' : 'Automated engine',

@@ -204,11 +204,12 @@ export function VendorPortalView({
     setSubmitting(true);
 
     try {
-      const slots: Array<{ key: 'gst' | 'bank' | 'company'; label: string; file: File | null }> = [
+      const allSlots: Array<{ key: 'gst' | 'bank' | 'company'; label: string; file: File | null }> = [
         { key: 'gst', label: 'GST registration certificate', file: gstFile },
         { key: 'bank', label: 'Bank proof', file: bankFile },
         { key: 'company', label: 'Company registration certificate', file: companyFile },
-      ].filter((s) => Boolean(s.file));
+      ];
+      const slots = allSlots.filter((s) => Boolean(s.file));
 
       // Extract only files not already cached from "Extract from documents", in ONE parallel request.
       const uncached = slots.filter(

@@ -22,7 +22,7 @@ import {
 import { extractDocumentFields, generateReviewBrief } from './server/gemini.ts';
 import { isSmtpConfigured, sendEmail } from './server/mailer.ts';
 import { extractDocumentOffline } from './server/pdfFallback.ts';
-import { requireFirebaseAuth } from './server/firebaseAuth.ts';
+import { requireFirebaseAuth, requireVerifiedFirebaseAuth } from './server/firebaseAuth.ts';
 import type { VendorComment, VendorRecord } from './server/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -96,7 +96,7 @@ async function startServer() {
     },
   );
 
-  app.get('/api/excel/invite-template', requireFirebaseAuth, async (_req: Request, res: Response) => {
+  app.get('/api/excel/invite-template', requireVerifiedFirebaseAuth, async (_req: Request, res: Response) => {
     const buf = await buildInvitationTemplate();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="vendorflow_bulk_invitations.xlsx"');
@@ -105,7 +105,7 @@ async function startServer() {
 
   app.post(
     '/api/excel/invite-preview',
-    requireFirebaseAuth,
+    requireVerifiedFirebaseAuth,
     uploadMemory.single('file'),
     async (req: Request, res: Response) => {
       if (!req.file) {
@@ -207,7 +207,7 @@ async function startServer() {
   );
 
   // --- Server-side Gemini AI Review Brief ---
-  app.post('/api/ai/review-brief', requireFirebaseAuth, async (req: Request, res: Response) => {
+  app.post('/api/ai/review-brief', requireVerifiedFirebaseAuth, async (req: Request, res: Response) => {
     const rateKey = (req as { firebaseUser?: { uid: string } }).firebaseUser?.uid || req.ip || 'anon';
     if (!checkAiRateLimit(rateKey)) {
       res.status(429).json({ error: 'Too many AI brief requests. Please wait a few minutes.' });
@@ -231,8 +231,8 @@ async function startServer() {
     }
   });
 
-  // --- Optional SMTP email delivery (guarded by Firebase Auth) ---
-  app.post('/api/email/send', requireFirebaseAuth, async (req: Request, res: Response) => {
+  // --- Optional SMTP email delivery (guarded by verified Firebase Auth) ---
+  app.post('/api/email/send', requireVerifiedFirebaseAuth, async (req: Request, res: Response) => {
     const to = String(req.body?.to || '').trim();
     const subject = String(req.body?.subject || '').trim();
     const body = String(req.body?.body || '').trim();
@@ -245,7 +245,7 @@ async function startServer() {
   });
 
   // --- Deterministic Rule Tester ---
-  app.post('/api/rules/test', requireFirebaseAuth, (req: Request, res: Response) => {
+  app.post('/api/rules/test', requireVerifiedFirebaseAuth, (req: Request, res: Response) => {
     const companyName = String(req.body?.companyName || '');
     const accountName = String(req.body?.accountName || '');
     const gstin = String(req.body?.gstin || '');

@@ -31,7 +31,7 @@ export interface VendorDocument {
   size: number;
   storedAs: string | null;
   readNote: string;
-  extractedBy: 'gemini' | 'none';
+  extractedBy: 'gemini' | 'pdf-fallback' | 'none';
   identifiers: Record<string, string | undefined>;
   confidence?: Record<string, ConfidenceLevel>;
   flags?: string[];

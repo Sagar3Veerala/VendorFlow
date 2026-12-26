@@ -105,8 +105,8 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
     throw new Error('Session token has expired. Please sign in again.');
   }
-  if (!payload.email || payload.email_verified !== true) {
-    throw new Error('A verified Google account is required.');
+  if (!payload.email) {
+    throw new Error('An account with an email address is required.');
   }
 
   const publicKey = await getPublicKey(header.kid);
@@ -125,7 +125,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   return {
     uid: payload.sub,
     email: payload.email.toLowerCase(),
-    emailVerified: true,
+    emailVerified: payload.email_verified === true,
     name: payload.name,
   };
 }
@@ -137,12 +137,12 @@ export async function requireFirebaseAuth(
 ): Promise<void> {
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sign in with Google to use this feature.' });
+    res.status(401).json({ error: 'Sign in to use this feature.' });
     return;
   }
   const token = header.slice(7).trim();
   if (!token) {
-    res.status(401).json({ error: 'Sign in with Google to use this feature.' });
+    res.status(401).json({ error: 'Sign in to use this feature.' });
     return;
   }
   try {
@@ -153,4 +153,20 @@ export async function requireFirebaseAuth(
       error: err instanceof Error ? err.message : 'Authentication failed.',
     });
   }
+}
+
+export async function requireVerifiedFirebaseAuth(
+  req: FirebaseAuthedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  await requireFirebaseAuth(req, res, () => {
+    if (!req.firebaseUser?.emailVerified) {
+      res.status(403).json({
+        error: 'A verified email address is required for this staff action.',
+      });
+      return;
+    }
+    next();
+  });
 }
