@@ -32,7 +32,8 @@ export async function sendEmail(
 
   const port = Number(process.env.VENDORFLOW_SMTP_PORT || '587');
   const user = process.env.VENDORFLOW_SMTP_USER?.trim();
-  const pass = process.env.VENDORFLOW_SMTP_PASSWORD?.trim();
+  const rawPass = process.env.VENDORFLOW_SMTP_PASSWORD?.trim() || '';
+  const pass = host.includes('gmail.com') ? rawPass.replace(/\s+/g, '') : rawPass;
 
   try {
     const transporter = nodemailer.createTransport({
